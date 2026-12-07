@@ -8,7 +8,10 @@
 -- section 5B for every category, unclassified parties included.
 --
 -- For one representative identity per category it checks:
---   a translation exists         exactly when any switch is on
+--   a translation exists         exactly when any switch is on - for a bank
+--                                account with a master row, the run's
+--                                MASK_BANK_ACCOUNT_DETAILS too: its synthetic
+--                                bank details are derived from its translation
 --   identifiers and references   renamed when ID is on, ORIGINAL when off
 --   the description              the identity's translation when DESCRIPTION
 --                                is on - also when its ID was kept - else the
@@ -47,6 +50,17 @@ DECLARE
          DBMS_OUTPUT.PUT_LINE('FAIL  ' || v_tag || p_name || '   ' || SQLERRM);
    END check_eq;
 
+   -- Whether the run checked (the last one) masked the bank details of the
+   -- account master data (MASK_BANK_ACCOUNT_DETAILS).
+   FUNCTION master_details_masked RETURN BOOLEAN IS
+      v VARCHAR2(10);
+   BEGIN
+      SELECT MAX(JSON_VALUE(config_json, '$.mask_bank_account_details')) INTO v
+        FROM anon_meta.anon_run
+       WHERE run_id = (SELECT MAX(run_id) FROM anon_meta.anon_run);
+      RETURN NVL(v, 'N') = 'Y';
+   END master_details_masked;
+
    FUNCTION tr(p_domain IN VARCHAR2, p_old IN VARCHAR2) RETURN VARCHAR2 IS
       v VARCHAR2(80);
    BEGIN
@@ -72,9 +86,12 @@ DECLARE
       v_new  VARCHAR2(80) := tr(p_domain, p_old);
       v_code VARCHAR2(80);
    BEGIN
+      -- Every identity of the calls below has its master row: a bank account
+      -- takes a translation also when only its bank details are masked.
       check_eq(p_label || ': translation exists only when a switch is on',
                'SELECT CASE WHEN ''' || v_new || ''' IS NULL THEN ''none'' ELSE ''one'' END FROM dual',
-               CASE WHEN v_id OR v_desc OR v_attr THEN 'one' ELSE 'none' END);
+               CASE WHEN v_id OR v_desc OR v_attr OR (p_domain = 'ACCOUNT' AND master_details_masked)
+                    THEN 'one' ELSE 'none' END);
 
       v_code := CASE WHEN v_id THEN v_new ELSE p_old END;
       check_eq(p_label || ': master identifier ' || CASE WHEN v_id THEN 'renamed' ELSE 'kept' END,

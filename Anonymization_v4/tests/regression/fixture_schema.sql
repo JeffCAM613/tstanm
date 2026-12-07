@@ -101,7 +101,8 @@ CREATE TABLE op.compte_banque (
 -- ----------------------------------------------------------------------------
 -- PARTY, BANK_ACCOUNT, MIXED and free text on one history table.
 -- tiers_domicile: a bank's or branch's name - free text. tiers_iban_compte: an
--- account NUMBER, marked [no-harvest] - never captured as an account code.
+-- account NUMBER, a bank detail of the transaction - never captured as an
+-- account code, emptied when MASK_TRANSACTION_BANK_DETAILS=y.
 CREATE TABLE op.histo_operation (
    id                NUMBER,
    entite            VARCHAR2(20),

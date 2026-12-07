@@ -124,7 +124,8 @@ SELECT 'CHLD',   'O', NULL,              NULL,   NULL,   NULL,      NULL FROM du
 --   X              in a party column, no tiers row, no node: a party whose tiers
 --                  row was deleted - X_, found only in references
 --   tiers_domicile a bank's name, a party code, an account code: all free text
---   tiers_iban_compte  an account NUMBER: [no-harvest], never captured
+--   tiers_iban_compte  an account NUMBER: a transaction bank detail, never
+--                  captured, emptied when MASK_TRANSACTION_BANK_DETAILS=y
 INSERT INTO op.histo_operation (id, entite, contrepartie, compensateur, clearing_member,
                                 compte_tiers, compte_entite, tiers_libelle, tiers_domicile,
                                 tiers_iban_compte, description, groupe_1)

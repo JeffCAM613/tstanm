@@ -50,6 +50,10 @@ What is left is the user's run on a fresh clone (section 5).
   generator: gaps are found by checking a clone after a run, then added to the inventory.
 - Reply style: short replies, one next action at a time, questions with the ask tool, and the
   overall % of the EPF script in every reply.
+- Docs: "for the user guides and docs, an md file should suffice" (2026-12-07). Update only
+  the `.md`; `docs/OP_User_Guide.html` and `.docx` are not kept in step (the `.docx` already
+  predates the tablespace change) and can go in the release cleanup.
+- `test_output_transfer/` holds the user's run outputs (it names an instance): never commit it.
 - Never press Docker Desktop's "Reset to factory defaults".
 - No Python on this machine: edit with the Edit tool, sed or awk. `epf/` files and
   `config/inventory_epf.csv` use LF line endings; OP's SQL and `config/inventory_op.csv`
@@ -230,18 +234,34 @@ leaves the MASK keys out, and `--auto` needs them).
   (no EPF packages), with its indexes in EPF_IDX. The test tablespaces ANON_IDX and EPF_IDX
   exist in XEPDB1. Before the next EPF test: OP's fixture and one OP run (above), then
   `ct_fixture`.
-- **OP's regression suite is older than commit 5e6f010** (the OP changes made before the EPF
-  work). `tests/regression/run_regression.sh` was last changed on 2026-10-22, and in the
-  container 457 of its checks fail and 250 pass, for three reasons that come from that commit:
-  - it calls `sql/00_run_op_anonymization.sql` with 25 parameters, but 5e6f010 added
-    `mask_master` and `mask_tx` (&26, &27). The engine then fails at its first step
-    (ORA-01400 on `anon_step_log.run_id`);
-  - it expects 576 inventory rows, but `inventory_op.csv` now gives 831;
-  - the ini of S23 has no MASK_* keys, which `--auto` needs.
+- **OP's regression suite, brought up to date with commit 5e6f010** (the OP changes made
+  before the EPF work; third session). Before, 457 of its checks failed: it gave the engine 25
+  parameters where 5e6f010 takes 27, expected the old inventory, and S23's ini had no MASK_*
+  keys. Changes:
+  - `run ... APPROVE [MASTER TX]`: the two bank-detail choices, y unless given; `start.sql`
+    gets `y y` too; S23's ini and the manifest of `html_report` carry both MASK keys;
+  - the inventory counts, checked by hand against the CSVs: 831 rows (815 shipped, 16 site),
+    425 PARTY/MIXED/NODE_ROLE rows;
+  - expectations that 5e6f010 changed by design, each traced to the engine:
+    - the counterparty IBAN of a transaction is emptied (MASK_TRANSACTION_BANK_DETAILS=y);
+    - a bank account with a master row has a translation whenever MASK_BANK_ACCOUNT_DETAILS=y,
+      because its synthetic details are derived from it (S5, n/n/n);
+    - a folder row (no screen) is configuration: it keeps its code and its label, and its
+      children their pere (S20). `[folders: ...]` is refused;
+  - new S24: each bank choice masks or keeps only its own columns (BBAN derived from the
+    account's CB_ translation, same shape; IBAN emptied); one kept gives INCOMPLETE; a run
+    with no choice is refused (ORA-20014).
 
-  None of the failures comes from the tablespace change. The batch file and `anon.sh` still
-  write the same inventory, and S0 passes. Bring the suite up to date (section 5) before relying
-  on it for OP.
+  The full suite: 707 checks pass, 5 fail. The 5 are the Windows/Linux parity checks of S19,
+  S22 and S23 (report.html and the end of the run on the screen); see the next bullet.
+- **A gap in OP's Windows report, from 5e6f010** (found by S23; not fixed, it is in `op/`):
+  5e6f010 taught `anon_results.awk` (Linux) the synthetic bank details, but not
+  `anon_screen.ps1` (Windows). From the same run folder, the Linux `report.html` lists a
+  verification line "Synthetic bank details" (part BANK_DETAILS) and counts the DERIVE columns
+  under "Attributes anonymized" (22). The Windows page has neither (21). The fix is in
+  `anon_screen.ps1`: the DERIVE rule with SELF_CODE in the figures, and BANK_DETAILS =
+  "Synthetic bank details" in the verification parts, in `anon_results.awk`'s order. It
+  needs the user's OK (`op/` is the reference). The user's runs use the Linux wrapper.
 - **Test inputs from this session:**
   - broken `epf_utils`: replace `GetDataHashCode` with one that returns `TO_CHAR(1 / 0)` for
     one table;
@@ -332,7 +352,8 @@ some parts done), the how-to `22_epf_clone_runs.md`, and the user's answers:
   for release version." Done, with the exceptions in section 1.
 
 Done in the third session: the user's first clone runs read (section 3), EPF's login made
-OP's, the tablespaces found by OP and EPF.
+OP's, the tablespaces found by OP and EPF, OP's regression suite brought up to date with
+5e6f010 (section 4).
 
 Left:
 
@@ -344,9 +365,9 @@ Left:
    `--cleanup`), which the container cannot show. Read the files, fix what they show, test the
    fix in the container, and add the gaps a clone shows to the inventory. Check the
    `tablespace_data`/`tablespace_index` lines of both manifests.
-2. **OP's regression suite, brought up to date with 5e6f010** (section 4): the two new
-   parameters of the engine, the inventory counts and the MASK_* keys of S23. Only after
-   that does the suite tell whether a change to `op/` breaks OP.
+2. **OP's Windows report gap** (section 4): fix `op/lib/anon_screen.ps1` for the synthetic
+   bank details if the user says so; S19, S22 and S23 then pass too. (OP's regression suite
+   itself was brought up to date with 5e6f010 in the third session.)
 3. **A question to relay to the other workspace's AI, if useful:** which
    `transmission_bank_param` keys hold values on the clones. The fixture has DNValue (3 rows)
    and FX_OTHER_KEY (4 rows, all NULL); the inventory decides only DNValue.

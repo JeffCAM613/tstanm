@@ -75,24 +75,23 @@ BEGIN
    || ' || ''/'' || (SELECT compte FROM op.compte_regle WHERE id = 6) || ''/'' FROM dual', '0/ /');
 
    -- --- Items 4 and 5: the structure, tree by tree ----------------------------
-   check_eq('folder tree: a folder named after a party AND an account takes the party''s',
-      node('Compta', tr('PARTY', 'SHRD'), 'COUNT(*)'), '1');
-   check_eq('  ... and its label with it',
-      node('Compta', tr('PARTY', 'SHRD'), 'CASE WHEN description = code THEN ''label = code'' END'),
-      'label = code');
-   check_eq('folder tree: a folder named after an account only takes the account''s, label too',
-      node('Compta', tr('ACCOUNT', 'BKONLY'), 'CASE WHEN description = code THEN ''label = code'' END'),
-      'label = code');
-   check_eq('folder tree: a folder named after no one keeps its code, its text emptied',
-      node('Compta', '''ACTIF''', 'NVL(description, ''<empty>'')'), '<empty>');
-   check_eq('  ... the children of the renamed folder follow it: ACTIF and the BKONLY folder',
-      'SELECT COUNT(*) FROM op.structure WHERE structure = ''Compta'' AND pere = ' || tr('PARTY', 'SHRD')
-   || ' AND (code = ''ACTIF'' OR code = ' || tr('ACCOUNT', 'BKONLY') || ')', '2');
+   -- A no-screen folder is configuration, even one named after a client: its
+   -- code and its label stay as they are, and so does its children's pere.
+   -- (node() finds no row, and the check fails, if the code was renamed.)
+   check_eq('a folder named after a party AND an account keeps its code and its label',
+      node('Compta', '''SHRD''', 'description'), 'Client group');
+   check_eq('a folder named after an account only keeps its code and its label',
+      node('Compta', '''BKONLY''', 'description'), 'Bank of the client');
+   check_eq('a folder named after no one keeps its code and its label',
+      node('Compta', '''ACTIF''', 'description'), 'Assets of the client');
+   check_eq('  ... and the children of the SHRD folder still point at it: ACTIF and BKONLY',
+      'SELECT COUNT(*) FROM op.structure WHERE structure = ''Compta'' AND pere = ''SHRD'''
+   || ' AND code IN (''ACTIF'', ''BKONLY'')', '2');
    check_eq('a node on another screen keeps its code, its label and its parent',
       'SELECT code || ''/'' || description || ''/'' || pere FROM op.structure WHERE structure = ''Compta'''
    || ' AND ecran = ''w_compte_compta''', 'C512/Account 512/ACTIF');
-   check_eq('a folder row outside the folder trees keeps a party''s code, its text emptied',
-      node('PosteFlux', '''CPTN''', 'NVL(description, ''<empty>'')'), '<empty>');
+   check_eq('a folder in another tree named after a party keeps its code and its label',
+      node('PosteFlux', '''CPTN''', 'description'), 'Flows of the client');
    check_eq('  ... and its child still points at it',
       'SELECT pere FROM op.structure WHERE structure = ''PosteFlux'' AND code = ''FLX1''', 'CPTN');
    check_eq('a node on another screen whose code is a party''s: untouched',

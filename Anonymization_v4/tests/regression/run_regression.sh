@@ -58,14 +58,17 @@ val()     { printf 'SET HEADING OFF FEEDBACK OFF PAGESIZE 0 VERIFY OFF LINESIZE 
 # docker is a Windows program: hand it a Windows path, not a Git Bash one.
 put_inventory() { docker cp "$(cygpath -w "$1")" "$CT:/tmp/v4/inv.sql" >/dev/null; }
 
-# run MODE "ID x5" "DESC x5" "ATTR x5" APPROVE - switch order ENT PTF CPTY UNCL ACCT.
+# run MODE "ID x5" "DESC x5" "ATTR x5" APPROVE [MASTER TX] - switch order ENT PTF
+# CPTY UNCL ACCT. MASTER and TX are the bank details of the account master data
+# (MASK_BANK_ACCOUNT_DETAILS) and of the transactions
+# (MASK_TRANSACTION_BANK_DETAILS): y unless given.
 # Output goes to $WORK/last.log; the exit code is the orchestrator's.
 RC=0
 run() {
   local mode=$1 i d a
   read -r -a i <<< "$2"; read -r -a d <<< "$3"; read -r -a a <<< "$4"
   docker exec -w /tmp/v4/op "$CT" bash -c "mkdir -p logs && sqlplus -L /nolog @sql/00_run_op_anonymization.sql \
-     '$SVC' '$SYSPWD' op USERS USERS $mode ${i[*]} ${d[*]} ${a[*]} 1 n $5 /tmp/v4/inv.sql" > "$WORK/last.log" 2>&1
+     '$SVC' '$SYSPWD' op USERS USERS $mode ${i[*]} ${d[*]} ${a[*]} 1 n $5 /tmp/v4/inv.sql ${6:-y} ${7:-y}" > "$WORK/last.log" 2>&1
   RC=$?
 }
 run_all_on() { run EXECUTE "y y y y y" "y y y y y" "y y y y y" y; }
@@ -95,7 +98,9 @@ results_of_last_run() {
 html_report() {
   rm -rf "$WORK/run" && mkdir -p "$WORK/run"
   cp "$WORK/results.txt" "$WORK/run/results.txt"
-  printf 'run=R-%06d\nmode=%s\ntool_version=test\ndatabase=XEPDB1\nstatus=%s\nverdict=%s\nexit_code=%s\n' \
+  # The two bank-detail choices: the wrappers always write them, and the
+  # suite's runs make them y.
+  printf 'run=R-%06d\nmode=%s\ntool_version=test\ndatabase=XEPDB1\nstatus=%s\nverdict=%s\nexit_code=%s\nmask_bank_account_details=y\nmask_transaction_bank_details=y\n' \
          "$(last_run)" "$1" "$2" "$3" "$4" > "$WORK/run/manifest.txt"
   powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "\$ErrorActionPreference = 'Stop'; . '$(cygpath -w "$V4/op/lib/anon_screen.ps1")';
      . '$(cygpath -w "$V4/op/lib/anon_html.ps1")'; \$null = Write-HtmlReport '$(cygpath -w "$WORK/run")'" \
@@ -171,7 +176,7 @@ section "setup"
 docker exec "$CT" true 2>/dev/null || { say "container $CT is not running - see README.md"; exit 1; }
 powershell.exe -NoProfile -Command "& '$(cygpath -w "$V4/op/run_op_anonymization.bat")' /inventory '$(cygpath -w "$INV")'" >/dev/null \
   || { say "could not build the inventory with run_op_anonymization.bat /inventory"; exit 1; }
-check "the batch file builds the inventory from the shipped CSVs" "$(grep -c '^INSERT INTO anon_meta.anon_inventory' "$INV")" "576"
+check "the batch file builds the inventory from the shipped CSVs" "$(grep -c '^INSERT INTO anon_meta.anon_inventory' "$INV")" "831"
 sync_tree
 put_inventory "$INV"
 
@@ -223,8 +228,9 @@ if wanted S3; then
   check "nothing renamed, nothing persisted" \
         "$(val "SELECT (SELECT COUNT(*) FROM op.tiers WHERE code = 'ENTN') || '/' || (SELECT COUNT(*) FROM anon_meta.code_map)
                 || '/' || (SELECT COUNT(*) FROM anon_meta.identity_inventory) FROM dual")" "1/0/0"
-  # Left unset, they are allowed: the default is y.
-  sysrun "BEGIN op.anon_engine.configure(p_mode => 'DRYRUN'); op.anon_engine.start_run; op.anon_engine.finish_run('COMPLETED'); END;
+  # Left unset, they are allowed: the default is y. (The two bank-detail
+  # choices have no default: they are given.)
+  sysrun "BEGIN op.anon_engine.configure(p_mode => 'DRYRUN', p_mask_master_details => 'y', p_mask_tx_details => 'y'); op.anon_engine.start_run; op.anon_engine.finish_run('COMPLETED'); END;
           /"
   check "left unset, structure-only accounts are allowed (default y)" \
         "$(val "SELECT CASE WHEN INSTR(config_json, 'approve_structure_only_accounts\":\"Y') > 0 THEN 'Y' ELSE 'N' END
@@ -396,7 +402,7 @@ if wanted S13; then
   check "anon_step_log gained x_rows" \
         "$(val "SELECT COUNT(*) FROM dba_tab_columns WHERE owner = 'ANON_META' AND table_name = 'ANON_STEP_LOG' AND column_name = 'X_ROWS'")" "1"
   check "the inventory accepts the new categories" \
-        "$(val "SELECT COUNT(*) FROM anon_meta.anon_inventory WHERE category IN ('PARTY', 'MIXED', 'NODE_ROLE')")" "394"
+        "$(val "SELECT COUNT(*) FROM anon_meta.anon_inventory WHERE category IN ('PARTY', 'MIXED', 'NODE_ROLE')")" "425"
   check "anon_inventory gained the column options" \
         "$(val "SELECT COUNT(*) FROM dba_tab_columns WHERE owner = 'ANON_META' AND table_name = 'ANON_INVENTORY'
                 AND column_name IN ('HARVEST', 'ROW_SCOPE', 'GROUP_BY', 'FOLDER_TREES')")" "4"
@@ -625,12 +631,15 @@ if wanted S20; then
         "$(grep -cE 'parties \(X_, missing master\) [.]+ 3 +in 2 columns, 3 rows|bank accounts \(CB_\) [.]+ 2 +in 1 column, 2 rows' "$WORK/last.log")" "2"
   check "  ... and by column" \
         "$(grep -cE 'compte_regle.entite [.]+ party +2 codes +2 rows|compte_regle.compte [.]+ account +2 codes +2 rows|histo_operation.contrepartie [.]+ party +1 code +1 row' "$WORK/last.log")" "3"
+  # Z on another screen (w_titre); SHRD and BKONLY (Compta) and CPTN
+  # (PosteFlux), folder rows named after a client: configuration, kept.
   check "dry run: the nodes that keep a client's code by design, counted" \
-        "$(grep -cE 'on another screen [.]+ 1$|folder rows of a tree not in \[folders: [.]{3}\] 1$' "$WORK/last.log")" "2"
-  # Folders: SHRD and BKONLY in Compta. Children: the BKONLY and ACTIF folders
-  # under SHRD in Compta, KIDP under SHRD in Entite, KIDA under SHRD in Compte.
-  check "dry run: the folders renamed, and the children that follow their parent" \
-        "$(laststep 'structure.code [folders]'),$(laststep 'structure.pere [parent in its tree]')" "DRYRUN:2,DRYRUN:4"
+        "$(grep -cE 'on another screen [.]+ 1$|no-screen configuration folders [.]+ 3$' "$WORK/last.log")" "2"
+  # No folder is renamed, so the BKONLY and ACTIF folders keep their parent
+  # SHRD in Compta. The children that follow their parent: KIDP under SHRD in
+  # Entite, KIDA under SHRD in Compte.
+  check "dry run: no folder renamed; the children that follow their parent" \
+        "$(laststep 'structure.code [folders]'),$(laststep 'structure.pere [parent in its tree]')" ",DRYRUN:2"
   check "dry run: the values of a MIXED breakdown settled by their group" \
         "$(laststep 'ventiler_compte.valeur_1 [party AND account, by group]')" "DRYRUN:2"
   check "  ... and nothing left for review" \
@@ -691,12 +700,12 @@ if wanted S22; then
   sysfile @op/sql/10_create_metadata_schema.sql USERS USERS > /dev/null
   # A dry run, script by script, in one session - as the wrapper's worker.
   session '@sql/run/session.sql' '@sql/30_install_engine.sql' '@sql/run/engine.sql' '@/tmp/v4/inv.sql' \
-          '@sql/21_validate_inventory.sql' '@sql/run/inventory.sql' "@sql/run/start.sql DRYRUN $on 1 n y" \
+          '@sql/21_validate_inventory.sql' '@sql/run/inventory.sql' "@sql/run/start.sql DRYRUN $on 1 n y y y" \
           '@sql/run/plan.sql' '@sql/run/count.sql'
   run_id="$(last_run)"
   check "the session says where it is connected" "$(grep -c '^ANON_SESSION|OP|' "$WORK/session.log")" "1"
   check "the engine is installed and says its version" "$(grep -cE '^ANON_ENGINE\|VALID\|VALID\|[0-9.]+$' "$WORK/session.log")" "1"
-  check "the inventory, against this database" "$(grep -cE '^ANON_INVENTORY\|576\|560\|16\|' "$WORK/session.log")" "1"
+  check "the inventory, against this database" "$(grep -cE '^ANON_INVENTORY\|831\|815\|16\|' "$WORK/session.log")" "1"
   check "start.sql opens the run" "$(grep -c "^ANON_RUN|$run_id|" "$WORK/session.log")" "1"
   check "plan.sql prints the eight checks, the identities and the scope" \
         "$(grep -c '^ANON_CHECK|' "$WORK/session.log")/$(grep -c '^ANON_IDENTITIES|18|7|25|0$' "$WORK/session.log")/$(grep -c '^ANON_SCOPE|' "$WORK/session.log")" "8/1/1"
@@ -718,7 +727,7 @@ if wanted S22; then
   results_of_last_run
   check "results.sql: the run, an estimate, every inventory item, the end" \
         "$(grep -c "^ANON_R_RUN|$run_id|DRYRUN|COMPLETED|" "$WORK/results.txt")/$(grep -c '^ANON_R_ESTIMATE|' "$WORK/results.txt")/$(grep -c '^ANON_R_ITEM|' "$WORK/results.txt")/$(grep -c '^ANON_R_END' "$WORK/results.txt")" \
-        "1/1/576/1"
+        "1/1/831/1"
   check "  ... and no identifier" "$(grep -cwE "$codes" "$WORK/results.txt")" "0"
   html_report DRYRUN COMPLETED 'DRY RUN' 0
   check "report.html of the dry run: what a run would change" "$(grep -c '<h2>What a run would change</h2>' "$WORK/run/report.html")" "1"
@@ -728,7 +737,7 @@ if wanted S22; then
   check "the end of the dry run on the screen: the same on Windows and on Linux" "$(end_parity COMPLETED 'DRY RUN' Green)" "same"
 
   # A run asked to stop: it stops between two columns, before the first.
-  session "@sql/run/start.sql EXECUTE $on 1 n y" '@sql/run/plan.sql' '@sql/run/record.sql' \
+  session "@sql/run/start.sql EXECUTE $on 1 n y y y" '@sql/run/plan.sql' '@sql/run/record.sql' \
           'COLUMN r NEW_VALUE r' 'SELECT op.anon_engine.current_run_id AS r FROM dual;' '@sql/run/stop.sql &r' '@sql/run/apply.sql'
   run_id="$(last_run)"
   check "stop.sql asks the run to stop" "$(grep -c '^ANON_STOP|REQUESTED$' "$WORK/session.log")" "1"
@@ -742,9 +751,9 @@ if wanted S22; then
   verify; check "  ... verification: PASS" "$RC" "0"
 
   # A run that was not confirmed, a run whose session was lost, a refused run.
-  session "@sql/run/start.sql EXECUTE $on 1 n y" '@sql/run/plan.sql' '@sql/run/finish.sql CANCELLED'
+  session "@sql/run/start.sql EXECUTE $on 1 n y y y" '@sql/run/plan.sql' '@sql/run/finish.sql CANCELLED'
   check "finish.sql: a run not confirmed ends CANCELLED" "$(val "SELECT status FROM anon_meta.anon_run WHERE run_id = $(last_run)")" "CANCELLED"
-  session "@sql/run/start.sql EXECUTE $on 1 n y"
+  session "@sql/run/start.sql EXECUTE $on 1 n y y y"
   run_id="$(last_run)"
   check "a run whose session is lost stays RUNNING" "$(val "SELECT status FROM anon_meta.anon_run WHERE run_id = $run_id")" "RUNNING"
   session "@sql/run/recover.sql $run_id"
@@ -753,7 +762,7 @@ if wanted S22; then
   # A master row that holds a replacement no translation owns.
   sysrun "UPDATE op.tiers SET code = 'E_0000999' WHERE ROWNUM = 1;
           COMMIT;"
-  session "@sql/run/start.sql EXECUTE $on 1 n y" '@sql/run/plan.sql'
+  session "@sql/run/start.sql EXECUTE $on 1 n y y y" '@sql/run/plan.sql'
   run_id="$(last_run)"
   check "plan.sql: a copy anonymized before is REFUSED" "$(grep -c '^ANON_RESULT|REFUSED|-20011|' "$WORK/session.log")" "1"
   check "  ... the run ends REFUSED, with the check that refused it" \
@@ -765,8 +774,8 @@ fi
 if wanted S23; then
   section "S23 the Linux wrapper, op/run_op_anonymization.sh, end to end in the container"
   # A sandbox configuration in the container's copy only: with --auto, the
-  # switches it leaves out are y.
-  printf 'ORACLE_SID=%s\nTABLESPACE_DATA=USERS\nTABLESPACE_INDEX=USERS\nPARALLEL_DEGREE=1\n' "$SVC" \
+  # switches it leaves out are y; the two bank-detail choices must be given.
+  printf 'ORACLE_SID=%s\nTABLESPACE_DATA=USERS\nTABLESPACE_INDEX=USERS\nPARALLEL_DEGREE=1\nMASK_BANK_ACCOUNT_DETAILS=y\nMASK_TRANSACTION_BANK_DETAILS=y\n' "$SVC" \
     | docker exec -i "$CT" bash -c 'cat > /tmp/v4/config/anonymization.ini'
   docker exec -w /tmp/v4 "$CT" op/run_op_anonymization.sh --inventory /tmp/v4/inv_sh.sql > /dev/null
   check "the shell launcher writes the inventory the batch file writes" \
@@ -847,6 +856,52 @@ if wanted S23; then
         "$(tr -d '\r' < "$WORK/run/report.html" | sed -e 's#op\\run_op_anonymization[.]bat#op/run_op_anonymization.sh#g' \
              -e 's# /dryrun# --dryrun#g' -e 's#config\\anonymization[.]ini#config/anonymization.ini#g' \
            | cmp -s - "$WORK/run/report_linux.html" && echo same)" "same"
+fi
+
+# --- S24 --------------------------------------------------------------------------
+if wanted S24; then
+  section "S24 the two bank-detail choices: each masks or keeps its own columns"
+  # An account master BBAN (on BKONLY, an account with a master row) and the
+  # counterparty IBAN of a transaction (histo_operation 1). Masked, the BBAN
+  # takes synthetic details of the same shape, derived from the account's
+  # translation, and the IBAN is emptied. Kept, each stays as it is, and the
+  # verification says INCOMPLETE.
+  bban=XX00TESTBBAN000000000001
+  acct="(SELECT c.new_code FROM anon_meta.identity_inventory i JOIN anon_meta.code_map c
+           ON c.category = i.map_category AND c.old_code = i.old_code
+         WHERE i.domain = 'ACCOUNT' AND i.old_code = 'BKONLY')"
+  bank_details() { val "SELECT (SELECT CASE WHEN code_bban = '$bban' THEN 'kept'
+                                            WHEN LENGTH(code_bban) = LENGTH('$bban') THEN 'replaced'
+                                            ELSE NVL(code_bban, 'emptied') END
+                                  FROM op.compte_banque WHERE code IN ('BKONLY', $acct))
+                         || '/' || (SELECT NVL2(tiers_iban_compte, 'kept', 'emptied')
+                                      FROM op.histo_operation WHERE id = 1) FROM dual"; }
+
+  fresh
+  sysrun "UPDATE op.compte_banque SET code_bban = '$bban' WHERE code = 'BKONLY';
+          COMMIT;"
+  run EXECUTE "y y y y y" "y y y y y" "y y y y y" y y n
+  check "master details masked, transaction details kept: EXECUTE completes" "$RC" "0"
+  check "  ... the BBAN replaced, the IBAN kept" "$(bank_details)" "replaced/kept"
+  check "  ... the BBAN is the one derived from the account's translation" \
+        "$(val "SELECT COUNT(*) FROM op.compte_banque WHERE code = $acct
+                   AND code_bban = op.anon_engine.bank_value($acct, 'CODE_BBAN', NULL, '$bban')")" "1"
+  verify; check "  ... verification: INCOMPLETE (transaction details kept)" "$RC" "4"
+
+  fresh
+  sysrun "UPDATE op.compte_banque SET code_bban = '$bban' WHERE code = 'BKONLY';
+          COMMIT;"
+  run EXECUTE "y y y y y" "y y y y y" "y y y y y" y n y
+  check "master details kept, transaction details masked: EXECUTE completes" "$RC" "0"
+  check "  ... the BBAN kept, the IBAN emptied" "$(bank_details)" "kept/emptied"
+  verify; check "  ... verification: INCOMPLETE (master details kept)" "$RC" "4"
+
+  # No choice given: refused. A missing choice must not turn the masking off.
+  check "no bank-detail choice given: refused" \
+        "$(printf '%s\n' 'SET SERVEROUTPUT ON FEEDBACK OFF' \
+             "BEGIN op.anon_engine.configure(p_mode => 'DRYRUN'); DBMS_OUTPUT.PUT_LINE('ACCEPTED'); EXCEPTION WHEN OTHERS THEN DBMS_OUTPUT.PUT_LINE('REFUSED ' || SQLERRM); END;" \
+             '/' 'EXIT' | docker exec -i -w /tmp/v4 "$CT" sqlplus -L -S "$SYSCONN" \
+           | tr -d '\r' | grep -c '^REFUSED ORA-20014: Both bank identifier choices are required')" "1"
 fi
 
 # --- Result ---------------------------------------------------------------------

@@ -97,12 +97,14 @@ BEGIN
    check_eq('  ... where it was found is recorded, by column',
       'SELECT LOWER(table_name || ''.'' || column_name) || '' '' || n_rows FROM anon_meta.reference_harvest'
    || ' WHERE run_id = ' || v_run || ' AND old_code = ''X''', 'histo_operation.contrepartie 1');
-   check_eq('[no-harvest] columns are not read: no IBAN, no condition code captured',
+   check_eq('no IBAN, no condition code captured as an identity',
       'SELECT COUNT(*) FROM anon_meta.identity_inventory WHERE old_code IN (''XX00TESTIBAN0000000001'', ''CND01'')',
       '0');
-   check_eq('  ... and both stay as they are',
-      'SELECT (SELECT tiers_iban_compte FROM op.histo_operation WHERE id = 1) || ''/'''
-   || ' || (SELECT code FROM op.echelle_condition) FROM dual', 'XX00TESTIBAN0000000001/CND01');
+   -- The counterparty IBAN is a bank detail of the transaction: emptied, as
+   -- MASK_TRANSACTION_BANK_DETAILS=y. The condition code ([no-harvest]) stays.
+   check_eq('  ... the IBAN emptied (transaction bank details masked), the condition code kept',
+      'SELECT (SELECT NVL(tiers_iban_compte, ''<empty>'') FROM op.histo_operation WHERE id = 1) || ''/'''
+   || ' || (SELECT code FROM op.echelle_condition) FROM dual', '<empty>/CND01');
 
    -- --- Section 2: the account union ------------------------------------------
    category_is('ACCOUNT', 'SHRD', 'BANK_ACCOUNT');

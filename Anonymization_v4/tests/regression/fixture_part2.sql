@@ -25,14 +25,15 @@ INSERT INTO op.compte_regle (id, entite, compte) VALUES (6, NULL, ' ');
 -- ----------------------------------------------------------------------------
 -- Items 4 and 5: the structure, tree by tree
 -- ----------------------------------------------------------------------------
---   Compta - a folder tree ([folders: ...] on structure.code):
---     SHRD    folder row (no screen) named after SHRD, a party AND an
---             account: the party's translation, its label too
---     BKONLY  folder row named after an account only: the account's
---     ACTIF   folder row named after no one: keeps its code, its text emptied
+--   A folder row (no screen) is configuration, even one named after a client:
+--   it keeps its code and its label (since 5e6f010; [folders: ...] is retired).
+--   Compta:
+--     SHRD    folder row named after SHRD, a party AND an account: kept
+--     BKONLY  folder row named after an account only: kept
+--     ACTIF   folder row named after no one: kept
 --     C512    a node on another screen, under ACTIF: untouched
---   PosteFlux - not a folder tree:
---     CPTN    folder row whose code is a party's: keeps it, its text emptied
+--   PosteFlux:
+--     CPTN    folder row whose code is a party's: kept
 --     FLX1    a node on another screen under it: untouched, and so is its pere
 --   Titre - not a folder tree:
 --     Z       a node on another screen whose code is a party's: untouched
