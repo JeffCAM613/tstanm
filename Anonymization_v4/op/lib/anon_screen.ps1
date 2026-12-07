@@ -115,6 +115,17 @@ function Write-Kv {
     Write-Out ('   ' + $Key.PadRight(19) + $Value) $Color
 }
 
+# A line of the status: in place on a console; without one, written once a
+# minute.
+function Show-StatusText {
+    param([string]$Text)
+    if ($script:StatusLine) {
+        Show-Status $Text
+    } elseif (((Get-Date) - $script:LastConsole).TotalSeconds -ge 60) {
+        Write-Out $Text 'DarkGray' -NoLog
+    }
+}
+
 # ----------------------------------------------------------------------------
 # The run's state
 # ----------------------------------------------------------------------------
@@ -498,11 +509,7 @@ function Show-FlowStatus {
         $text = Get-FlowLine 'running' (Format-Clock ((Get-Date) - $f.Started).TotalSeconds)
         if ($words -ne '') { $text = $text + ' . ' + $words }
     }
-    if ($script:StatusLine) {
-        Show-Status $text
-    } elseif (((Get-Date) - $script:LastConsole).TotalSeconds -ge 60) {
-        Write-Out $text 'DarkGray' -NoLog
-    }
+    Show-StatusText $text
 }
 
 # Why the screen has no live figures, in words: empty while the live view
