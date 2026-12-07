@@ -6,25 +6,28 @@ For your own runs on the throwaway clones. No client or instance names here: kee
 
 - OP has been anonymized on this clone. (The run refuses otherwise: check "OP anonymization
   completed here".)
-- You are on the database host, as the owner of the Oracle software (`sqlplus / as sysdba`
-  works), with bash 4.2 or later.
-- The folders `epf/` and `config/` of the tree are copied to one folder on the host. The EPF
-  launcher does not need `op/`.
-- `config/anonymization_epf.ini`, EPF's own file (OP's `anonymization.ini` is not read):
-  copy `config/anonymization_epf.template.ini` and fill in:
+- A clone that EPF has not anonymized yet. On one where every part was done before, a run only
+  verifies: "nothing to do: every part was done by an earlier run".
+- Linux, bash 4.2 or later, and sqlplus that reaches the database: on the database host, or on
+  another machine. You need the SYS password; the tool never uses `/ as sysdba`.
+- The folders `epf/` and `config/` of the tree, in one folder. The EPF launcher does not need
+  `op/`.
+- `config/anonymization_epf.ini` is optional. Without it, the run asks for the database (the
+  same alias as for OP) and the SYS password. With it (a copy of
+  `config/anonymization_epf.template.ini`):
 
   ```
-  ORACLE_SID=<the instance on this host>
+  ORACLE_SID=<the alias in tnsnames.ora, or host:port/service: the same as for OP>
   SYS_PASSWORD=
-  ORACLE_PDB=<the pluggable database of OPPAYMENTS; blank if there is none>
-  TABLESPACE_DATA=<tablespace>
-  TABLESPACE_INDEX=<tablespace>
+  TABLESPACE_DATA=
+  TABLESPACE_INDEX=
   MASK_TRANSACTION_BANK_DETAILS=y
   EPF_CUSTOM_INVENTORY=
   ```
 
-  With `SYS_PASSWORD` blank, the tool logs in with `/ as sysdba`. `EPF_CUSTOM_INVENTORY` is
-  optional (a site inventory file in `config/`).
+  Leave `SYS_PASSWORD` blank: it is asked for, masked. Leave the tablespaces blank: the tool
+  uses those of OPPAYMENTS (where most of its tables are, and where most of its indexes are).
+  `EPF_CUSTOM_INVENTORY` is optional (a site inventory file in `config/`).
 
 ## The run
 
@@ -69,9 +72,10 @@ tables. `manifest.txt` names the database. Send them in the chat only and never 
 It is read-only. Start sqlplus from the folder of the tree:
 
 ```
-sqlplus / as sysdba
-ALTER SESSION SET CONTAINER = <PDB>;        -- only for a pluggable database
-@epf/verify/verify_epf_coverage.sql 42      -- run E-000042; with no number: the last completed run
+sqlplus sys@<database> as sysdba @epf/verify/verify_epf_coverage.sql 42
 ```
+
+`<database>` is the alias the run used. `42` verifies run E-000042; with no number, it verifies
+the last completed run.
 
 Exit codes: 0 PASS, 2 FAIL, 3 REVIEW, 4 DISABLED, 1 could not run.

@@ -151,7 +151,7 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
                            verdict, exitCode, run, kind, when, finished, workSeconds, class, badge, lead, ntiles, tnum, tcap,
                            ncards, cards, i, j, k, n, inner, titles, what, rowsHead, head, num, title, note, li, p, text,
                            names, nbars, blabel, bsec, max, label, w, todo, ntodo, here, nabsent, aitems, awhy, order, t,
-                           s, css, js, files, database, page, verifyCmd, bankWord, login, tune, worked) {
+                           s, css, js, files, database, page, verifyCmd, bankWord, tbs, tune, worked) {
     path = folder "/manifest.txt"
     if ((getline line < path) <= 0) return 1
     close(path)
@@ -383,11 +383,12 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
     # The settings.
     bankWord = "anonymized"
     if (toupper(m["mask_transaction_bank_details"]) == "N") bankWord = "<strong>kept for troubleshooting</strong>"
-    login = (m["login"] == "local") ? "/ as sysdba, on the database host" : "SYS, with its password"
+    tbs = m["tablespace_data"]
+    if (m["tablespace_index"] != "" && m["tablespace_index"] != tbs) tbs = tbs ", indexes " m["tablespace_index"]
     inner = table_start(cells2("Setting", "Value"), "", "")
     inner = inner table_row(cells2("Bank details of the payments", bankWord), "")
     inner = inner table_row(cells2("Database", html(m["connect"])), "")
-    inner = inner table_row(cells2("Login", html(login)), "")
+    if (tbs != "") inner = inner table_row(cells2("Tablespace of ANON_META", html(tbs)), "")
     if (!dry) {
         tune = "made ready: the redo four groups of 1 GB at least (they stay), the undo kept 60 s while the run works (put back at its end)"
         if (m["tune"] == "n") tune = "left as they are (" OPTION "no-tune)"

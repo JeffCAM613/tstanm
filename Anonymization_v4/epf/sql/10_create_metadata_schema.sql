@@ -81,6 +81,20 @@ DECLARE
                               || ' to ' || LOWER(c_epf_owner));
       END IF;
    END give;
+
+   -- ANON_META may write in a tablespace of the EPF tables: OP gave it a quota
+   -- on OP's tablespaces only, and these are those of OPPAYMENTS unless
+   -- config/anonymization_epf.ini names others.
+   PROCEDURE ensure_quota(p_tbs IN VARCHAR2) IS
+      v_unlimited PLS_INTEGER;
+   BEGIN
+      SELECT COUNT(*) INTO v_unlimited FROM dba_ts_quotas
+       WHERE username = c_meta_owner AND tablespace_name = p_tbs AND max_bytes = -1;
+      IF v_unlimited = 0 THEN
+         EXECUTE IMMEDIATE 'ALTER USER ' || c_meta_owner || ' QUOTA UNLIMITED ON ' || p_tbs;
+         DBMS_OUTPUT.PUT_LINE('  quota on ' || LOWER(p_tbs) || ' given to ' || LOWER(c_meta_owner));
+      END IF;
+   END ensure_quota;
 BEGIN
    IF NOT REGEXP_LIKE(c_meta_owner, '^[A-Z][A-Z0-9_$#]{0,29}$')
       OR NOT REGEXP_LIKE(c_epf_owner, '^[A-Z][A-Z0-9_$#]{0,29}$')
@@ -97,6 +111,11 @@ BEGIN
    SELECT COUNT(*) INTO v_count FROM dba_users WHERE username = c_epf_owner;
    IF v_count = 0 THEN
       RAISE_APPLICATION_ERROR(-20803, c_epf_owner || ' must exist before the EPF engine is installed.');
+   END IF;
+
+   ensure_quota(c_tbs_data);
+   IF c_tbs_index <> c_tbs_data THEN
+      ensure_quota(c_tbs_index);
    END IF;
 
    ensure_table('EPF_RUN', 'CREATE TABLE ' || c_meta_owner || '.epf_run (

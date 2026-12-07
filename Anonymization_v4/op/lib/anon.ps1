@@ -1091,6 +1091,8 @@ function Write-Manifest {
     $m.Add('tool_version=' + $State.Version)
     $m.Add('database=' + $State.Database)
     $m.Add('connect=' + $State.Tns)
+    $m.Add('tablespace_data=' + $State.Settings['TABLESPACE_DATA'])
+    $m.Add('tablespace_index=' + $State.Settings['TABLESPACE_INDEX'])
     foreach ($key in (Get-SwitchKeys)) { $m.Add($key.ToLowerInvariant() + '=' + $State.Settings[$key]) }
     foreach ($key in @('MASK_BANK_ACCOUNT_DETAILS', 'MASK_TRANSACTION_BANK_DETAILS', 'APPROVE_STRUCTURE_ONLY_ACCOUNTS', 'PARALLEL_DEGREE', 'FAIL_ON_MISSING_OBJECT', 'CUSTOM_INVENTORY')) {
         $m.Add($key.ToLowerInvariant() + '=' + $State.Settings[$key])
@@ -1125,8 +1127,7 @@ function Get-Settings {
     # Missing without questions: what cannot be defaulted stops the run.
     $required = @(@('ORACLE_SID', 'the database (its alias in tnsnames.ora, or host:port/service)'),
                   @('SYS_PASSWORD', 'the SYS password (or ANON_SYS_PASSWORD in the environment)'),
-                  @('OP_PASSWORD', 'the OP password (or ANON_OP_PASSWORD in the environment)'),
-                  @('TABLESPACE_DATA', 'the tablespace of the ANON_META tables'))
+                  @('OP_PASSWORD', 'the OP password (or ANON_OP_PASSWORD in the environment)'))
     if (-not $interactive) {
         foreach ($r in $required) {
             if (-not (Test-Given $s $r[0])) {
@@ -1145,20 +1146,10 @@ function Get-Settings {
         if (-not (Test-Given $s 'SYS_PASSWORD')) { $s['_SYS_SECRET'] = Read-Password 'SYS password' }
         if (-not (Test-Given $s 'OP_PASSWORD')) { $s['_OP_SECRET'] = Read-Password 'OP password' }
     }
-    if (-not (Test-Given $s 'TABLESPACE_DATA')) {
-        Write-Ask 'Tablespaces of ANON_META'
-        Write-Out '   ANON_META holds the translations, the inventory and the run log: a few MB.'
-        $s['TABLESPACE_DATA'] = Read-Answer 'Tablespace of its tables' '' '^[A-Za-z][A-Za-z0-9_$#]*$' 'a tablespace name'
-    }
-    if (-not (Test-Given $s 'TABLESPACE_INDEX')) {
-        if ($interactive) {
-            $s['TABLESPACE_INDEX'] = Read-Answer 'Tablespace of its indexes' $s['TABLESPACE_DATA'] '^[A-Za-z][A-Za-z0-9_$#]*$' 'a tablespace name'
-        } else {
-            $s['TABLESPACE_INDEX'] = $s['TABLESPACE_DATA']
-        }
-    }
+    # The tablespaces are never asked: those left blank are OP's, found once
+    # connected (Find-Tablespaces).
     foreach ($key in @('TABLESPACE_DATA', 'TABLESPACE_INDEX')) {
-        if ([string]$s[$key] -notmatch '^[A-Za-z][A-Za-z0-9_$#]*$') {
+        if ((Test-Given $s $key) -and [string]$s[$key] -notmatch '^[A-Za-z][A-Za-z0-9_$#]*$') {
             Exit-Tool $script:ExitError ($key + ' must be a tablespace name, not "' + $s[$key] + '".')
         }
     }
@@ -1277,6 +1268,47 @@ function Connect-Database {
     return $logins
 }
 
+# The tablespaces of ANON_META that config\anonymization.ini leaves blank:
+# OP's (run\tablespaces.sql, as SYS), where most of its tables are and where
+# most of its indexes are. _TS_FOUND says so.
+function Find-Tablespaces {
+    param([hashtable]$Settings, $Login)
+    $Settings['_TS_FOUND'] = $false
+    if ((Test-Given $Settings 'TABLESPACE_DATA') -and (Test-Given $Settings 'TABLESPACE_INDEX')) { return }
+    Show-Status '   Metadata           finding the tablespaces of OP'
+    $result = Invoke-SqlScript $Login 'tablespaces' @((Get-ScriptLine (Join-Path $script:RunSqlDir 'tablespaces.sql')))
+    $found = $null
+    $err = ''
+    foreach ($line in $result.Lines) {
+        if ($line -match '^ANON_TABLESPACES\|([^|]*)\|([^|]*)$') { $found = @($Matches[1], $Matches[2]); break }
+        if ($err -eq '' -and $line -match '(ORA-\d{5}|SP2-\d{4}).*') { $err = $Matches[0].Trim() }
+    }
+    if ($null -eq $found) {
+        if ($err -eq '') { $err = $result.Error }
+        if ($err -eq '') { $err = 'no answer' }
+        Exit-Tool $script:ExitError ('The tablespaces of OP could not be read (' + $err + '): set TABLESPACE_DATA and TABLESPACE_INDEX in config\anonymization.ini. Nothing was changed.')
+    }
+    if (-not (Test-Given $Settings 'TABLESPACE_DATA')) { $Settings['TABLESPACE_DATA'] = $found[0]; $Settings['_TS_FOUND'] = $true }
+    if (-not (Test-Given $Settings 'TABLESPACE_INDEX')) { $Settings['TABLESPACE_INDEX'] = $found[1]; $Settings['_TS_FOUND'] = $true }
+    foreach ($key in @('TABLESPACE_DATA', 'TABLESPACE_INDEX')) {
+        if ([string]$Settings[$key] -notmatch '^[A-Za-z][A-Za-z0-9_$#]*$') {
+            Exit-Tool $script:ExitError ('OP has no table in a permanent tablespace that is online, and no default tablespace: set ' + $key + ' in config\anonymization.ini. Nothing was changed.')
+        }
+    }
+}
+
+# How the screen names the tablespaces of ANON_META: "tablespace USERS", or
+# "tablespaces A and B (indexes)"; ", like OP" when they were found.
+function Get-TablespaceText {
+    param([hashtable]$Settings)
+    $text = 'tablespace ' + $Settings['TABLESPACE_DATA']
+    if ([string]$Settings['TABLESPACE_INDEX'] -ne [string]$Settings['TABLESPACE_DATA']) {
+        $text = 'tablespaces ' + $Settings['TABLESPACE_DATA'] + ' and ' + $Settings['TABLESPACE_INDEX'] + ' (indexes)'
+    }
+    if ($Settings['_TS_FOUND']) { $text = $text + ', like OP' }
+    return $text
+}
+
 # ----------------------------------------------------------------------------
 # Main
 # ----------------------------------------------------------------------------
@@ -1341,8 +1373,10 @@ function Invoke-Run {
     $script:Run = New-RunState $Settings $Version $dry $tns $sysTest.Database
     $state = $script:Run
 
-    # ANON_META, created or brought up to date (as SYS).
+    # ANON_META, created or brought up to date (as SYS), on OP's tablespaces
+    # unless the ini names others.
     $started = Get-Date
+    Find-Tablespaces $Settings $logins['SYS'].Login
     $prepare = Invoke-SqlScript $logins['SYS'].Login 'SYS' @('WHENEVER SQLERROR EXIT FAILURE',
         (Get-ScriptLine (Join-Path $script:SqlDir '10_create_metadata_schema.sql') @($Settings['TABLESPACE_DATA'], $Settings['TABLESPACE_INDEX'])),
         'EXIT SUCCESS') { Show-Status ('   Metadata           ANON_META ' + (Format-Clock ((Get-Date) - $started).TotalSeconds)) }
@@ -1357,7 +1391,7 @@ function Invoke-Run {
     $what = 'up to date'
     if (@($prepare.Lines | Where-Object { $_ -match '^\s+created user anon_meta' }).Count -gt 0) { $what = 'created now' }
     elseif (@($prepare.Lines | Where-Object { $_ -match '^\s+(migrated|created anon_meta|dropped)' }).Count -gt 0) { $what = 'upgraded' }
-    Write-Kv 'Metadata' ('ANON_META on tablespace ' + $Settings['TABLESPACE_DATA'] + ': ' + $what + ' (' + (Format-Clock ((Get-Date) - $started).TotalSeconds) + ')')
+    Write-Kv 'Metadata' ('ANON_META on ' + (Get-TablespaceText $Settings) + ': ' + $what + ' (' + (Format-Clock ((Get-Date) - $started).TotalSeconds) + ')')
     if ($script:StopAsked) { Exit-Tool $script:ExitStopped 'Stopped before the run began. Nothing in OP was changed.' }
 
     # The worker session (as OP): the engine, the inventory, then the run.

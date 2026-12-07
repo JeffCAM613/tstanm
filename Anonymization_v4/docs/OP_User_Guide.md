@@ -42,7 +42,6 @@ switched on, in `config\anonymization.ini`.
 - [ ] On **Linux**: `sqlplus` in `PATH` (or in `$ORACLE_HOME/bin`), **bash 4.2** or later and
       **awk** - part of every supported distribution (section 12)
 - [ ] The **SYS** password and the **OP** schema password
-- [ ] A **tablespace** for the tool's own metadata schema, `ANON_META` (a few MB)
 - [ ] About **an hour** of uninterrupted time for a run on a production-sized copy
 - [ ] A machine **on the same network as the database**
 
@@ -99,14 +98,14 @@ cd Anonymization_v4
 cp config/anonymization.template.ini config/anonymization.ini
 ```
 
-Open `config\anonymization.ini` and fill in the database and the tablespace. **Leave the passwords
+Open `config\anonymization.ini` and fill in the database. **Leave the passwords
 blank**: they are then asked for when the run starts, masked, and passed to SQL\*Plus on its input
 only - never on a command line, never written down. The file is fully commented.
 
 | Setting | Default | What it means |
 |---|---|---|
 | `ORACLE_SID` | - | The database: its alias in `tnsnames.ora`, or `host:port/service` |
-| `TABLESPACE_DATA` / `TABLESPACE_INDEX` | - | Where `ANON_META` lives; the index tablespace defaults to the data one |
+| `TABLESPACE_DATA` / `TABLESPACE_INDEX` | OP's | Where `ANON_META` lives. Blank: where most of OP's tables and most of its indexes are, found by the tool |
 | `ANONYMIZE_<CATEGORY>` | `y` | Rename the codes of that category (`ENTITY`, `PORTFOLIO`, `COUNTERPARTY`, `UNCLASSIFIED_PARTY`, `BANK_ACCOUNT`) |
 | `ANONYMIZE_<CATEGORY>_DESCRIPTION` | `y` | Mask the labels of that category |
 | `ANONYMIZE_<CATEGORY>_ATTRIBUTES` | `y` | Mask its addresses and contact details |
@@ -169,7 +168,7 @@ OP, creates or updates `ANON_META`, installs the engine and loads the inventory.
  > SYS password: ********
  > OP password: ********
    Database           OPDB: connected as SYS and as OP (Oracle 19.21)
-   Metadata           ANON_META on tablespace DATA: up to date (0:01)
+   Metadata           ANON_META on tablespace DATA, like OP: up to date (0:01)
    Engine             version 0.5.0 (installed, 0:03)
    Inventory          576 items (560 shipped, 16 of this site): 429 in this database,
                       147 not here (they are skipped)

@@ -83,7 +83,6 @@ tbody tr:last-child td{border-bottom:none}
 <li>☐ On <strong>Windows</strong>: <code>sqlplus.exe</code> in <code>PATH</code> (or in <code>ORACLE_HOME\bin</code>), and <strong>Windows PowerShell 5.1</strong> - part of every supported Windows version</li>
 <li>☐ On <strong>Linux</strong>: <code>sqlplus</code> in <code>PATH</code> (or in <code>$ORACLE_HOME/bin</code>), <strong>bash 4.2</strong> or later and <strong>awk</strong> - part of every supported distribution (section 12)</li>
 <li>☐ The <strong>SYS</strong> password and the <strong>OP</strong> schema password</li>
-<li>☐ A <strong>tablespace</strong> for the tool's own metadata schema, <code>ANON_META</code> (a few MB)</li>
 <li>☐ About <strong>an hour</strong> of uninterrupted time for a run on a production-sized copy</li>
 <li>☐ A machine <strong>on the same network as the database</strong></li>
 </ul>
@@ -116,7 +115,7 @@ copy config\anonymization.template.ini config\anonymization.ini</code></pre>
 <p>On Linux:</p>
 <pre><code>cd Anonymization_v4
 cp config/anonymization.template.ini config/anonymization.ini</code></pre>
-<p>Open <code>config\anonymization.ini</code> and fill in the database and the tablespace. <strong>Leave the passwords blank</strong>: they are then asked for when the run starts, masked, and passed to SQL*Plus on its input only - never on a command line, never written down. The file is fully commented.</p>
+<p>Open <code>config\anonymization.ini</code> and fill in the database. <strong>Leave the passwords blank</strong>: they are then asked for when the run starts, masked, and passed to SQL*Plus on its input only - never on a command line, never written down. The file is fully commented.</p>
 <div class="tw"><table><thead><tr>
 <th style="text-align:left">Setting</th>
 <th style="text-align:left">Default</th>
@@ -129,8 +128,8 @@ cp config/anonymization.template.ini config/anonymization.ini</code></pre>
 </tr>
 <tr>
 <td style="text-align:left"><code>TABLESPACE_DATA</code> / <code>TABLESPACE_INDEX</code></td>
-<td style="text-align:left">-</td>
-<td style="text-align:left">Where <code>ANON_META</code> lives; the index tablespace defaults to the data one</td>
+<td style="text-align:left">OP's</td>
+<td style="text-align:left">Where <code>ANON_META</code> lives. Blank: where most of OP's tables and most of its indexes are, found by the tool</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>ANONYMIZE_&lt;CATEGORY&gt;</code></td>
@@ -196,7 +195,7 @@ op/run_op_anonymization.sh --auto --dryrun</code></pre>
  &gt; SYS password: ********
  &gt; OP password: ********
    Database           OPDB: connected as SYS and as OP (Oracle 19.21)
-   Metadata           ANON_META on tablespace DATA: up to date (0:01)
+   Metadata           ANON_META on tablespace DATA, like OP: up to date (0:01)
    Engine             version 0.5.0 (installed, 0:03)
    Inventory          576 items (560 shipped, 16 of this site): 429 in this database,
                       147 not here (they are skipped)

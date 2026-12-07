@@ -2,8 +2,9 @@
 
 This tool anonymizes the OPPAYMENTS schema of a restored copy of an EPF database. OP must have
 been anonymized on that copy first, because EPF takes the replacements that OP recorded in
-`anon_meta.code_map`. It runs on Linux, on the database host, with bash 4.2 or later. What it
-covers is listed in `config/inventory_epf.csv`.
+`anon_meta.code_map`. It runs on Linux with bash 4.2 or later and sqlplus, on the database host
+or on another one that reaches the database. What it covers is listed in
+`config/inventory_epf.csv`.
 
 ## Files
 
@@ -19,14 +20,18 @@ covers is listed in `config/inventory_epf.csv`.
 ## Configuration
 
 EPF has its own file, `config/anonymization_epf.ini`. Copy it from
-`config/anonymization_epf.template.ini`. OP's `anonymization.ini` is not read. The keys are:
+`config/anonymization_epf.template.ini`. OP's `anonymization.ini` is not read. Without the file,
+the run asks for the database and the SYS password. The keys are:
 
-- `ORACLE_SID`, `SYS_PASSWORD` (leave it blank), `ORACLE_PDB`;
-- `TABLESPACE_DATA`, `TABLESPACE_INDEX`;
+- `ORACLE_SID`: the database of OP and OPPAYMENTS, as for OP (its alias in `tnsnames.ora`, or
+  `host:port/service`; for a container database, the pluggable database's);
+- `SYS_PASSWORD`: leave it blank, and it is asked for (`ANON_SYS_PASSWORD` with `--auto`);
+- `TABLESPACE_DATA`, `TABLESPACE_INDEX`: leave them blank, and the tool uses those of OPPAYMENTS
+  (where most of its tables are, and where most of its indexes are);
 - `MASK_TRANSACTION_BANK_DETAILS`, `EPF_CUSTOM_INVENTORY`.
 
-The template explains each key. With `SYS_PASSWORD` blank, on the database host, the tool logs in
-with `/ as sysdba`.
+The template explains each key. The tool logs in as SYS with its password, on the database host
+or from another one.
 
 ## Use
 
@@ -70,10 +75,10 @@ Every run, dry runs included, leaves a folder `epf/logs/<date>_<time>_E-<run>/`.
 Start sqlplus from the folder of the tree:
 
 ```
-sqlplus / as sysdba
-ALTER SESSION SET CONTAINER = <PDB>;            -- only for a pluggable database
-@epf/verify/verify_epf_coverage.sql [run id]    -- no run id: the last completed run
+sqlplus sys@<database> as sysdba @epf/verify/verify_epf_coverage.sql [run id]
 ```
+
+`<database>` is the alias the run used. With no run id, it verifies the last completed run.
 
 Exit codes: 0 PASS, 2 FAIL, 3 REVIEW, 4 DISABLED, 1 could not run.
 

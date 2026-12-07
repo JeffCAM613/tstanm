@@ -19,10 +19,10 @@
 # Exit    : 0 PASS (a dry run: completed), 1 failed or not started, 2 FAIL,
 #           3 REVIEW REQUIRED, 4 INCOMPLETE, 5 stopped with Ctrl+C.
 #
-# On the database host it logs in as / AS SYSDBA, with no password. A SYS
-# password, when one is used, reaches sqlplus on its standard input only:
-# never on a command line, in a file this tool writes, or in the environment
-# of a process it starts.
+# It logs in as SYS with its password, on the database host or from another
+# one. The password reaches sqlplus on its standard input only: never on a
+# command line, in a file this tool writes, or in the environment of a
+# process it starts.
 # ============================================================================
 
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -118,12 +118,9 @@ RE_SESSION_LOST='ORA-(00028|01012|02396|03113|03114|03135)|SP2-0640'
 LOST_WHY=''
 declare -A L_USER L_SECRET L_SYSDBA SECRET
 L_TNS=''
-# The login: L_LOCAL 1 for / AS SYSDBA on this host - L_TNS is then the
-# ORACLE_SID of the instance - or 0 for SYS and its password, L_TNS its
-# alias. L_PDB: the pluggable database the sessions work in, when the
-# instance is a container.
-L_LOCAL=0
-L_PDB=''
+# The tablespaces of the EPF tables of ANON_META: TS_FOUND 1 when they are
+# those of OPPAYMENTS (run/tablespaces.sql), 0 when the ini names them.
+TS_FOUND=0
 
 # The tool's working files (the sessions' input and output), and a pipe
 # nothing writes to, read with a time limit to wait without a process.
@@ -277,8 +274,8 @@ Usage
       Writes the inventory as SQL to <file> and stops. Touches no database.
 
 Options
-  --sid <SID>  the database: an instance of this host, or its alias in
-               tnsnames.ora (ORACLE_SID of config/anonymization_epf.ini)
+  --sid <SID>  the database: its alias in tnsnames.ora, or host:port/service
+               (ORACLE_SID of config/anonymization_epf.ini)
   --bank y|n   y anonymizes the bank details of the payments, n keeps them
                for troubleshooting (MASK_TRANSACTION_BANK_DETAILS)
   --no-tune    the redo and the undo of the database are left as they are
@@ -288,13 +285,12 @@ Options
   --help       this text
 
 Login
-  On the database host, as the owner of the Oracle software, it logs in
-  with / as sysdba when no SYS password is given and the instance named
-  ORACLE_SID runs here. Otherwise it connects as SYS with its password:
+  As SYS, with its password, on the database host or from another one:
   asked for, not shown, when config/anonymization_epf.ini leaves it blank;
   without questions (--auto), ANON_SYS_PASSWORD in the environment. It
-  reaches sqlplus on its input only. For a container database, ORACLE_PDB
-  names the pluggable database of OPPAYMENTS.
+  reaches sqlplus on its input only. The database is the one of OP and
+  OPPAYMENTS: for a container database, the alias of its pluggable
+  database.
 
 The database, made ready for the work
   Once YES is typed, a run makes the redo four groups of 1 GB where it is
@@ -683,12 +679,9 @@ find_sqlplus() {
     [ -n "$SQLPLUS" ]
 }
 
-# The environment of a process this tool starts: the operator's locale; for
-# the login on this host, the instance in ORACLE_SID and no TWO_TASK, which
-# would send / AS SYSDBA over the network.
+# The environment of a process this tool starts: the operator's locale.
 child_environment() {
     if [ -n "$ORIGINAL_LC_ALL_SET" ]; then export LC_ALL=$ORIGINAL_LC_ALL; else unset LC_ALL; fi
-    if (( L_LOCAL )); then export ORACLE_SID=$L_TNS; unset TWO_TASK; fi
 }
 
 # sqlplus starts: a client missing its libraries (ORACLE_HOME, or
@@ -707,17 +700,11 @@ check_sqlplus() {
     exit_tool $EXIT_ERROR "sqlplus does not start (${first:-no output}). Check ORACLE_HOME and, for an Instant Client, LD_LIBRARY_PATH."
 }
 
-# The CONNECT line written on the input of a session: / AS SYSDBA on this
-# host; else SYS and its password, quoted so that one with @ or / is not read
-# as part of the connect string.
+# The CONNECT line written on the input of a session. The password is quoted,
+# so that one with @ or / is not read as part of the connect string.
 connect_line() {   # VAR SYS
-    local _line
-    if (( L_LOCAL )); then
-        _line='CONNECT / AS SYSDBA'
-    else
-        _line="CONNECT ${L_USER[$2]}/\"${L_SECRET[$2]}\"@$L_TNS"
-        (( L_SYSDBA[$2] )) && _line+=' AS SYSDBA'
-    fi
+    local _line="CONNECT ${L_USER[$2]}/\"${L_SECRET[$2]}\"@$L_TNS"
+    (( L_SYSDBA[$2] )) && _line+=' AS SYSDBA'
     printf -v "$1" '%s' "$_line"
 }
 
@@ -778,22 +765,17 @@ session_read() {   # SESSION [end]
 session_alive() { kill -0 "${S_PID[$1]}" 2> /dev/null; }
 
 # A sqlplus session connected as $1 (SYS), in SESSION. Only the CONNECT line
-# goes first - and, in a container, the switch to its pluggable database -
-# with a marker after it: sqlplus prints the marker once they have finished,
-# whether they succeeded or not. S_OK says whether it is connected; S_ERROR
-# the ORA- or SP2- line of a CONNECT that failed; OUT holds every line it
-# printed.
+# goes first, with a marker after it: sqlplus prints the marker once the
+# CONNECT has finished, whether it succeeded or not. S_OK says whether it is
+# connected; S_ERROR the ORA- or SP2- line of a CONNECT that failed; OUT
+# holds every line it printed.
 session_open() {   # SYS NAME
     local i line deadline at_end=''
     local -a _so_lines=()
     session_start "$2"
     i=$SESSION
     connect_line line "$1"
-    if [ -n "$L_PDB" ]; then
-        printf '%s\nALTER SESSION SET CONTAINER = %s;\nPROMPT %s\n' "$line" "$L_PDB" "$READY_MARKER" >&"${S_IN[i]}"
-    else
-        printf '%s\nPROMPT %s\n' "$line" "$READY_MARKER" >&"${S_IN[i]}"
-    fi
+    printf '%s\nPROMPT %s\n' "$line" "$READY_MARKER" >&"${S_IN[i]}"
     line=''
     now
     deadline=$((NOW + CONNECT_TIMEOUT_S))
@@ -1335,15 +1317,14 @@ invoke_worker() {   # COMMANDS...
 
 # manifest.txt: the run in key=value lines, for whoever reviews it.
 write_manifest() {   # STATUS VERDICT EXIT_CODE
-    local key i label stamp stop=N login=password tune=y
+    local key i label stamp stop=N tune=y
     local -a m=()
     run_label label "$RUN_ID"
     printf -v stamp '%(%Y-%m-%d %H:%M:%S)T' -1
     (( STOP_ASKED )) && stop=Y
-    (( L_LOCAL )) && login=local
     (( RUN_TUNE_ON )) || tune=n
     m+=("run=$label" "mode=$RUN_MODE" "written_at=$stamp" "tool_version=$RUN_VERSION" "database=$RUN_DATABASE" "connect=$RUN_TNS")
-    m+=("login=$login" "pdb=$L_PDB")
+    m+=("tablespace_data=${SET[TABLESPACE_DATA]:-}" "tablespace_index=${SET[TABLESPACE_INDEX]:-}")
     for key in MASK_TRANSACTION_BANK_DETAILS EPF_CUSTOM_INVENTORY; do
         m+=("${key,,}=${SET[$key]}")
     done
@@ -1359,9 +1340,8 @@ write_manifest() {   # STATUS VERDICT EXIT_CODE
 # Settles every setting (SET): the configuration file, the command line, the
 # environment (the SYS password), then the questions for what is still
 # missing. Without questions (--auto) a missing value that has no default
-# ends the tool. The login follows from them: / AS SYSDBA when the database is
-# an instance running on this host and no SYS password is given; SYS and its
-# password otherwise.
+# ends the tool. The tablespaces are never asked: those left blank are the
+# ones of OPPAYMENTS, found once connected (find_tablespaces).
 get_settings() {
     local interactive=1 key value r re_ts='^[A-Za-z][A-Za-z0-9_$#]*$'
     (( CLI_AUTO )) && interactive=0
@@ -1375,8 +1355,8 @@ get_settings() {
 
     # Missing without questions: what cannot be defaulted stops the run.
     if (( ! interactive )); then
-        for r in 'ORACLE_SID|the database (an instance of this host, or its alias in tnsnames.ora; or --sid)' \
-                 'TABLESPACE_DATA|the tablespace of the ANON_META tables'; do
+        for r in 'ORACLE_SID|the database (its alias in tnsnames.ora, or host:port/service; or --sid)' \
+                 'SYS_PASSWORD|the SYS password (or ANON_SYS_PASSWORD in the environment)'; do
             if ! test_given "${r%%|*}"; then
                 exit_tool $EXIT_ERROR "${r%%|*} is not set: ${r#*|}. --auto asks nothing: set it in config/anonymization_epf.ini."
             fi
@@ -1385,49 +1365,23 @@ get_settings() {
 
     if ! test_given ORACLE_SID; then
         write_ask 'Database'
-        read_answer 'Database (an instance of this host, or its alias in tnsnames.ora)' "${ORACLE_SID:-}"
+        read_answer 'Database (its alias in tnsnames.ora, or host:port/service)'
         SET[ORACLE_SID]=$ANSWER
     fi
-
-    # The login: on this host with no password, or SYS and its password.
-    L_LOCAL=0
-    if ! test_given SYS_PASSWORD && local_instance "${SET[ORACLE_SID]}"; then
-        L_LOCAL=1
-        SET[ORACLE_SID]=$LOCAL_SID
-    fi
-    if (( ! L_LOCAL )) && ! test_given SYS_PASSWORD; then
-        if (( ! interactive )); then
-            exit_tool $EXIT_ERROR "SYS_PASSWORD is not set, and ${SET[ORACLE_SID]} is no instance running on this host. --auto asks nothing: set ANON_SYS_PASSWORD in the environment, or run it on the database host as the oracle user."
-        fi
+    if ! test_given SYS_PASSWORD; then
         write_ask 'Password'
-        write_out "   ${SET[ORACLE_SID]} is no instance running on this host: the tool connects to it as SYS."
         write_out '   Sent to sqlplus on its input: never on a command line, never written down.'
         read_password 'SYS password'
         SECRET[SYS]=$PASSWORD
         PASSWORD=''
     fi
-    if test_given ORACLE_PDB && ! [[ ${SET[ORACLE_PDB]} =~ $re_ts ]]; then
-        exit_tool $EXIT_ERROR "ORACLE_PDB must be the name of a pluggable database, not \"${SET[ORACLE_PDB]}\"."
-    fi
     # A cleanup needs the database only.
     (( CLI_CLEANUP )) && return 0
 
-    if ! test_given TABLESPACE_DATA; then
-        write_ask 'Tablespaces of ANON_META'
-        write_out '   The EPF tables of ANON_META hold its translations, its inventory and its run log: a few MB.'
-        read_answer 'Tablespace of its tables' '' "$re_ts" 'a tablespace name'
-        SET[TABLESPACE_DATA]=$ANSWER
-    fi
-    if ! test_given TABLESPACE_INDEX; then
-        if (( interactive )); then
-            read_answer 'Tablespace of its indexes' "${SET[TABLESPACE_DATA]}" "$re_ts" 'a tablespace name'
-            SET[TABLESPACE_INDEX]=$ANSWER
-        else
-            SET[TABLESPACE_INDEX]=${SET[TABLESPACE_DATA]}
-        fi
-    fi
     for key in TABLESPACE_DATA TABLESPACE_INDEX; do
-        [[ ${SET[$key]} =~ $re_ts ]] || exit_tool $EXIT_ERROR "$key must be a tablespace name, not \"${SET[$key]}\"."
+        if test_given "$key" && ! [[ ${SET[$key]} =~ $re_ts ]]; then
+            exit_tool $EXIT_ERROR "$key must be a tablespace name, not \"${SET[$key]}\"."
+        fi
     done
 
     # The bank details of the payments: asked every time at a terminal, unless
@@ -1462,56 +1416,27 @@ get_settings() {
     (( CLI_NO_TUNE )) && RUN_TUNE_ON=0
 }
 
-# Whether the instance $1 runs on this host - its ora_pmon_<SID> process, or
-# xe_pmon_<SID> for Express Edition - in LOCAL_SID as the process names it,
-# for ORACLE_SID tells instances apart by case. A name no SID can have (an
-# alias host:port/service) is never one.
-local_instance() {   # SID
-    local want=${1,,} args p re='^[A-Za-z][A-Za-z0-9_$#]*$' pmon='^(ora|xe)_pmon_(.+)$'
-    LOCAL_SID=''
-    [[ $1 =~ $re ]] || return 1
-    # ps where there is one; else the command line of each process in /proc.
-    if type -P ps > /dev/null 2>&1; then
-        while IFS= read -r args; do
-            trim args "$args"
-            if [[ $args =~ $pmon ]] && [ "${BASH_REMATCH[2],,}" = "$want" ]; then LOCAL_SID=${BASH_REMATCH[2]}; return 0; fi
-        done < <(ps -eo args= 2> /dev/null)
-    fi
-    for p in /proc/[0-9]*/cmdline; do
-        args=''
-        IFS= read -r -d '' args < "$p" 2> /dev/null
-        trim args "$args"
-        if [[ $args =~ $pmon ]] && [ "${BASH_REMATCH[2],,}" = "$want" ]; then LOCAL_SID=${BASH_REMATCH[2]}; return 0; fi
-    done
-    return 1
-}
-
-# Connects as SYS before anything else: a wrong instance, alias or password is
-# a line here, not an error later. A password refused at a question is asked
-# again (three times at most).
+# Connects as SYS before anything else: a wrong alias or password is a line
+# here, not an error later. A password refused at a question is asked again
+# (three times at most).
 connect_database() {   # INTERACTIVE
-    local interactive=$1 tns=${SET[ORACLE_SID]} attempt refused hint line where
+    local interactive=$1 tns=${SET[ORACLE_SID]} attempt refused hint line
     L_TNS=$tns
-    L_PDB=''
-    test_given ORACLE_PDB && L_PDB=${SET[ORACLE_PDB]^^}
     L_USER[SYS]=sys
     L_SYSDBA[SYS]=1
     if [ -n "${SECRET[SYS]+x}" ]; then L_SECRET[SYS]=${SECRET[SYS]}; else L_SECRET[SYS]=${SET[SYS_PASSWORD]:-}; fi
-    where="to $tns"
-    (( L_LOCAL )) && where="to the instance $tns of this host, / as sysdba,"
-    [ -n "$L_PDB" ] && where+=" in $L_PDB"
     attempt=0
     while :; do
         attempt=$((attempt + 1))
-        show_status "   Database           connecting $where"
+        show_status "   Database           connecting as SYS to $tns"
         test_login SYS
         if (( TEST_OK )); then
             SYS_VERSION=$TEST_VERSION; SYS_DATABASE=$TEST_DATABASE
             break
         fi
         refused=0
-        (( ! L_LOCAL )) && [[ $TEST_ERROR =~ ORA-01017|ORA-01005 ]] && refused=1
-        printf -v line '   %-19sthe connection %s failed: %s' Database "$where" "$TEST_ERROR"
+        [[ $TEST_ERROR =~ ORA-01017|ORA-01005 ]] && refused=1
+        printf -v line '   %-19sthe connection as SYS to %s failed: %s' Database "$tns" "$TEST_ERROR"
         write_out "$line" Red
         if (( refused && interactive && attempt < 3 )); then
             read_password 'SYS password (again)'
@@ -1519,21 +1444,50 @@ connect_database() {   # INTERACTIVE
             PASSWORD=''
             continue
         fi
-        if (( L_LOCAL )); then
-            hint="Run it as the owner of the Oracle software (the oracle user), with the ORACLE_HOME of $tns; or set SYS_PASSWORD to connect with it."
-            [[ $TEST_ERROR =~ ORA-01034|ORA-27101|ORA-12547 ]] && hint="ORACLE_HOME is not the home of $tns, or the instance is down: set both with . oraenv."
-        else
-            hint='Check the database alias (ORACLE_SID in config/anonymization_epf.ini) and that the database is open.'
-        fi
+        hint='Check the database alias (ORACLE_SID in config/anonymization_epf.ini) and that the database is open.'
         (( refused )) && hint='Check the SYS password.'
-        [[ $TEST_ERROR =~ ORA-65011 ]] && hint="$tns has no pluggable database $L_PDB: check ORACLE_PDB in config/anonymization_epf.ini."
         exit_tool $EXIT_ERROR "$hint Nothing was changed."
     done
-    # The root of a container holds no OPPAYMENTS: the work is in one of its
-    # pluggable databases.
+    # The root of a container holds no OPPAYMENTS: the alias must name the
+    # pluggable database, as for OP.
     if [ "$TEST_CONTAINER" = 'CDB$ROOT' ]; then
-        exit_tool $EXIT_ERROR "$tns is a container database: set ORACLE_PDB in config/anonymization_epf.ini to the pluggable database of OPPAYMENTS. Nothing was changed."
+        exit_tool $EXIT_ERROR "$tns is the root of a container database: give the alias (or host:port/service) of its pluggable database that holds OPPAYMENTS. Nothing was changed."
     fi
+}
+
+# The tablespaces of the EPF tables of ANON_META that config/anonymization_epf.ini
+# leaves blank: those of OPPAYMENTS (run/tablespaces.sql, as SYS), where most
+# of its tables are and where most of its indexes are. TS_FOUND says so.
+find_tablespaces() {
+    local cmd line key data='' index='' got=0 err='' re='^ANON_TABLESPACES[|]([^|]*)[|]([^|]*)$' re_ts='^[A-Za-z][A-Za-z0-9_$#]*$'
+    TS_FOUND=0
+    test_given TABLESPACE_DATA && test_given TABLESPACE_INDEX && return 0
+    show_status '   Metadata           finding the tablespaces of OPPAYMENTS'
+    script_line cmd "$RUN_SQL_DIR/tablespaces.sql"
+    sql_script SYS tablespaces '' "$cmd"
+    for line in "${OUT[@]}"; do
+        if [[ $line =~ $re ]]; then data=${BASH_REMATCH[1]}; index=${BASH_REMATCH[2]}; got=1; break; fi
+        [ -z "$err" ] && [[ $line =~ $RE_ORACLE_ERROR ]] && trim err "${BASH_REMATCH[0]}"
+    done
+    if (( ! got )); then
+        exit_tool $EXIT_ERROR "The tablespaces of OPPAYMENTS could not be read (${err:-${SCRIPT_ERROR:-no answer}}): set TABLESPACE_DATA and TABLESPACE_INDEX in config/anonymization_epf.ini. Nothing was changed."
+    fi
+    if ! test_given TABLESPACE_DATA; then SET[TABLESPACE_DATA]=$data; TS_FOUND=1; fi
+    if ! test_given TABLESPACE_INDEX; then SET[TABLESPACE_INDEX]=$index; TS_FOUND=1; fi
+    for key in TABLESPACE_DATA TABLESPACE_INDEX; do
+        if ! [[ ${SET[$key]} =~ $re_ts ]]; then
+            exit_tool $EXIT_ERROR "OPPAYMENTS has no table in a permanent tablespace that is online, and no default tablespace: set $key in config/anonymization_epf.ini. Nothing was changed."
+        fi
+    done
+}
+
+# How the screen names the tablespaces of ANON_META: "tablespace USERS", or
+# "tablespaces A and B (indexes)"; ", like OPPAYMENTS" when they were found.
+tablespace_text() {   # VAR
+    local _t="tablespace ${SET[TABLESPACE_DATA]}"
+    [ "${SET[TABLESPACE_INDEX]}" != "${SET[TABLESPACE_DATA]}" ] && _t="tablespaces ${SET[TABLESPACE_DATA]} and ${SET[TABLESPACE_INDEX]} (indexes)"
+    (( TS_FOUND )) && _t+=', like OPPAYMENTS'
+    printf -v "$1" '%s' "$_t"
 }
 
 # ----------------------------------------------------------------------------
@@ -1586,20 +1540,15 @@ invoke_main() {
     if (( CLI_CLEANUP )); then invoke_cleanup; else invoke_run; fi
 }
 
-# Connects as SYS and says to what: WHERE, the database (and its pluggable
-# database) as the screen names it.
+# Connects as SYS and says to what: WHERE, the database as the screen names
+# it.
 connect_sys() {
     local oracle
     connect_database $((! CLI_AUTO))
     oracle=$SYS_VERSION
     [[ $oracle =~ ^([0-9]+[.][0-9]+) ]] && oracle=${BASH_REMATCH[1]}
     WHERE=${SET[ORACLE_SID]}
-    [ -n "$L_PDB" ] && WHERE+="/$L_PDB"
-    if (( L_LOCAL )); then
-        write_kv Database "$WHERE: connected as / as sysdba (Oracle $oracle)"
-    else
-        write_kv Database "$WHERE: connected as SYS (Oracle $oracle)"
-    fi
+    write_kv Database "$WHERE: connected as SYS (Oracle $oracle)"
 }
 
 # --cleanup: the tool taken out of OPPAYMENTS once the work on the copy is
@@ -1673,10 +1622,12 @@ invoke_run() {
     where=$WHERE
     new_run_state "$TOOL_VERSION" "$CLI_DRYRUN" "$where" "$SYS_DATABASE"
 
-    # The EPF tables of ANON_META, created or brought up to date (as SYS).
-    # ANON_META itself is OP's: OP was anonymized first.
+    # The EPF tables of ANON_META, created or brought up to date (as SYS), on
+    # the tablespaces of OPPAYMENTS unless the ini names others. ANON_META
+    # itself is OP's: OP was anonymized first.
     now
     STEP_STARTED=$NOW
+    find_tablespaces
     script_line cmd "$SQL_DIR/10_create_metadata_schema.sql" ANON_META OPPAYMENTS "${SET[TABLESPACE_DATA]}" "${SET[TABLESPACE_INDEX]}"
     sql_script SYS metadata status_metadata 'WHENEVER SQLERROR EXIT FAILURE' "$cmd" 'EXIT SUCCESS'
     (( ${#OUT[@]} > 0 )) && printf '%s\n' "${OUT[@]}" >> "$RUN_REPORT"
@@ -1714,7 +1665,8 @@ invoke_run() {
     shopt -u nocasematch
     now
     fmt_clock clock $((NOW - STEP_STARTED))
-    write_kv Metadata "EPF tables of ANON_META on tablespace ${SET[TABLESPACE_DATA]}: $what ($clock)"
+    tablespace_text text
+    write_kv Metadata "EPF tables of ANON_META on $text: $what ($clock)"
     (( STOP_ASKED )) && exit_tool $EXIT_STOPPED 'Stopped before the run began. Nothing in OPPAYMENTS was changed.'
 
     # The engine and its nine parts, installed in a session of their own (as
@@ -1936,13 +1888,7 @@ status_cleanup() { local c; now; fmt_clock c $((NOW - STEP_STARTED)); show_statu
 # A script of the tool as the operator runs it from another window, logged in
 # as this run is.
 script_hint() {   # VAR SCRIPT_AND_ARGUMENTS
-    local login="sqlplus sys@$L_TNS as sysdba"
-    (( L_LOCAL )) && login="ORACLE_SID=$L_TNS sqlplus / as sysdba"
-    if [ -n "$L_PDB" ]; then
-        printf -v "$1" '%s, then ALTER SESSION SET CONTAINER = %s; and @%s' "$login" "$L_PDB" "$2"
-    else
-        printf -v "$1" '%s @%s' "$login" "$2"
-    fi
+    printf -v "$1" 'sqlplus sys@%s as sysdba @%s' "$L_TNS" "$2"
 }
 
 # The commands that show the run from another window (STATUS_HINT) and that

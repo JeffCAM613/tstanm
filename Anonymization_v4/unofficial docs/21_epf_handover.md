@@ -5,17 +5,23 @@ this file, then `unofficial docs/20_epf_review.md` (the review and its list of f
 `epf/EPF-session-Handover.md` is the handover of the user's other workspace, where most of
 EPF was first built. It names clients: read it if needed, never commit it.
 
-**Overall: about 93% of the EPF script.** The approved scope was items 1-4 of section 4 of
+**Overall: about 95% of the EPF script.** The approved scope was items 1-4 of section 4 of
 `20_epf_review.md`, and all four are done. The container tests found and fixed three bugs
 (section 3). A second session on 2026-12-07 finished the container tests and wrote the how-to
 for the user's runs (`22_epf_clone_runs.md`). It gave EPF its own ini file, rewrote
-`epf/README.md`, and committed the work on main. What is left is the user's runs on their
-clones (section 5).
+`epf/README.md`, and committed the work on main. A third session read the user's first clone
+runs (both PASS, but on a clone anonymized before: no EPF part ran), made EPF log in like OP (SYS
+and its password, never `/ as sysdba`), and made OP and EPF find their tablespaces themselves.
+What is left is the user's run on a fresh clone (section 5).
 
 ## 1. Ground rules from the user (still in force)
 
 - OP (`op/`) is the reference: do not modify it. EPF copies OP's architecture, wrapper and
-  live output "as close as possible".
+  live output "as close as possible". One exception, asked by the user on 2026-12-07: OP and
+  EPF find their tablespaces themselves ("the schemas are always the same. op and oppayments
+  (epf). including indexes"). For that, OP's two wrappers (`anon.sh`, `anon.ps1`), its
+  `10_create_metadata_schema.sql`, its template, its tracked `anonymization.ini` and its user
+  guide were changed, and `op/sql/run/tablespaces.sql` was added (section 3).
 - Never expose or log a password. In the container the SYS password is
   `printenv ORACLE_PASSWORD`, read inside the container only: never print it.
 - The user runs the launchers on the clones themselves (they have host root and sysdba). You
@@ -62,10 +68,15 @@ clones (section 5).
   and 20. A REQUIRED check that is not met refuses the run (`-20818`, REFUSED, exit 1).
 - Configuration: `config/anonymization_epf.ini`, EPF's own file (the user wants OP and EPF
   configured apart). Template: `config/anonymization_epf.template.ini`. OP's
-  `anonymization.ini` and its template are not read or changed.
-- Login: `/ as sysdba` on the host (ORACLE_SID = a local instance), or a TNS alias with the
-  SYS password (asked for, or `ANON_SYS_PASSWORD` with `--auto`). `ORACLE_PDB` names the
-  pluggable database.
+  `anonymization.ini` is not read. Without the file the run asks for the database and the SYS
+  password (the user runs it that way: "without bothering with the config").
+- Login: as OP does, SYS with its password: from the ini, `ANON_SYS_PASSWORD` (with `--auto`),
+  or asked. Never `/ as sysdba`: the user may run it from another host than the database's.
+  `ORACLE_SID` (or `--sid`) is the alias in tnsnames.ora or host:port/service, the same as for
+  OP; for a container database, the pluggable database's (the root is refused).
+- Tablespaces: never asked. Blank ones are those of OPPAYMENTS (`run/tablespaces.sql`: where
+  most of its tables are, and where most of its indexes are). `10_create_metadata_schema.sql`
+  gives ANON_META a quota on both. OP does the same with OP's.
 - Options:
   - `--dryrun`, `--auto`, `--force`, `--verbose`, `--no-open`, `--no-color`;
   - `--sid <SID>`, `--bank y|n`, `--no-tune`;
@@ -85,7 +96,7 @@ clones (section 5).
   - Exit codes: 0, 2 (FAIL), 3 (REVIEW), 4 (DISABLED); 1 means it could not run.
   - The wrapper runs it at the end of every run.
 
-## 3. What this workspace changed (committed and pushed on 2026-12-07, except section 1)
+## 3. What this workspace changed (committed on main on 2026-12-07, except the files of section 1)
 
 Review section 3, by item number:
 
@@ -117,9 +128,8 @@ Other changes:
   `epf_end.awk`, `epf_html.awk`).
 - **Check 19 needed level (this session):** REQUIRED unless it is partly met. All matching
   passes, none matching refuses the run, some matching warns.
-- **PDB hints (this session):** for a pluggable database, the STATUS, VERIFY and recover
-  hints read `ORACLE_SID=XE sqlplus / as sysdba, then ALTER SESSION SET CONTAINER = XEPDB1;
-  and @epf/sql/run/status.sql 42` (`script_hint` in `epf.sh`). OP has no PDB case.
+- **PDB hints (first session; replaced in the third):** the STATUS, VERIFY and recover hints
+  now read `sqlplus sys@<alias> as sysdba @epf/sql/run/status.sql 42`, as OP's do.
 - **Dry run after a run (this session, a bug the tests found):** `run_slice` skipped done parts
   only when applying. A dry run after a completed run rehearsed done parts and failed
   (ORA-20931 in A3: the replacements were taken for originals). Done parts are now skipped
@@ -139,6 +149,34 @@ Other changes:
   and says to copy the template.
 - **`epf/README.md` (second session):** rewritten in one page: the files, the ini, use, how a
   run works, exit codes, the verifier, the tests.
+- **The user's first clone runs (third session):** OP R-000003 and EPF E-000401, both exit 0,
+  PASS. The clone had been anonymized before: OP resumed ("6,484 identities already hold their
+  own replacement"), and EPF skipped all nine parts, done by E-000220 and E-000301 to E-000309,
+  so its tuning was skipped too and APPLY took 0 s. The EPF verifier passed (365 checks) on what
+  those earlier runs left. No EPF part of this version has run on client data yet. EPF logged
+  in `/ as sysdba` (`login=local`), which the user does not want.
+- **Login like OP's (third session):** `/ as sysdba`, `local_instance`, `L_LOCAL`, `L_PDB` and
+  `ORACLE_PDB` removed from `epf.sh`. `connect_line`, `session_open`, `child_environment`,
+  `connect_database` and `script_hint` are now as OP's. The database question has no default
+  (it was `$ORACLE_SID`). `--auto` needs `SYS_PASSWORD` or `ANON_SYS_PASSWORD`. The root of a
+  container is refused: "give the alias ... of its pluggable database". The manifest has
+  `tablespace_data`/`tablespace_index` instead of `login`/`pdb`. report.html shows "Tablespace
+  of ANON_META" instead of "Login".
+- **Tablespaces found, never asked (third session, OP and EPF):** `run/tablespaces.sql` in
+  `op/sql` and `epf/sql` prints `ANON_TABLESPACES|<tables>|<indexes>`. It takes the permanent,
+  online tablespace that holds the most tables of OP (or OPPAYMENTS), or failing that the
+  schema's default tablespace, and the one that holds the most of its indexes, LOB indexes
+  aside, or failing that the tables' one. `find_tablespaces` (`anon.sh`, `epf.sh`) and
+  `Find-Tablespaces` (`anon.ps1`) run it after the connection, only for the keys the ini leaves
+  blank. The Metadata line says "on tablespaces USERS and ANON_IDX (indexes), like OP". The
+  values in the ini still win.
+- **Quota on the index tablespace (third session, an OP bug found on the way):** OP's 10 script
+  gave ANON_META a quota on TABLESPACE_DATA only. With another TABLESPACE_INDEX, the first insert
+  failed (ORA-01536 with quota 0, ORA-01950 with none), since an index of ANON_META needs
+  ANON_META's quota. It now gives the quota on both. EPF's 10 script gives ANON_META a quota on
+  its two tablespaces (`ensure_quota`), as OP gave it one on OP's only.
+- **`config/anonymization.ini` (tracked):** it had `TABLESPACE_DATA=DATA` and
+  `TABLESPACE_INDEX=DATA`, which is why the user's OP run never asked. Both are blank now.
 
 **`--cleanup` (review item 19)**, implemented in `epf/sql/run/cleanup.sql` and
 `invoke_cleanup` in `epf.sh`:
@@ -169,17 +207,41 @@ Use the helpers in `tests/regression/epf/epf_container.sh`; its header lists eve
 
 ```bash
 source tests/regression/epf/epf_container.sh /c/Users/Asus/AppData/Local/Temp/epf_out
-ct_sync          # the tree and config/anonymization_epf.ini (/ as sysdba, XE, PDB XEPDB1)
+ct_sync          # the tree and config/anonymization_epf.ini (localhost:1521/XEPDB1, tablespaces blank)
 ct_fixture       # rebuild OPPAYMENTS (needs the OP fixture + one OP run, both in the container)
-ct_run run1 --auto --force; tail -30 "$CT_OUT/run1.txt"
+ct_run run1 --auto --force; tail -30 "$CT_OUT/run1.txt"   # SYS password = the container's
+ct_ask dry1 --dryrun   # no ini: the questions answered on the input, as the user runs it
 ct_folder run1   # report.html, verify.txt, ...
 ```
 
-- **The container's state now:** the fixture was anonymized by runs E-000304 (A3, then
-  stopped) and E-000307 (the other eight parts, PASS). `attachment.attachment_content` and
-  `transmission_log.tr_log` are NOT NULL there. The stand-ins are the normal ones. Run
-  `ct_fixture` before the next test: it rebuilds the tables (LOBs nullable again) and the
-  stand-ins.
+`ct_run` and `ct_ask` give the wrapper the container's SYS password (`$ORACLE_PASSWORD`, read
+inside the container): it is never printed and never on a command line of the host. The other
+helpers log in `/ as sysdba` inside the container.
+
+OP's fixture and one OP run, inside the container (no password on the host):
+`ct_script tests/regression/fixture_schema.sql`, `ct_script tests/regression/fixture_data.sql`,
+then OP's Linux wrapper with `ANON_SYS_PASSWORD=$ORACLE_PASSWORD ANON_OP_PASSWORD=op` and
+`--auto --force`, on a `/tmp/v4/config/anonymization.ini` with
+`ORACLE_SID=localhost:1521/XEPDB1`, `PARALLEL_DEGREE=1` and both `MASK_*=y` (the tracked ini
+leaves the MASK keys out, and `--auto` needs them).
+
+- **The container's state now (end of the third session):** OP's regression suite ran last, so
+  the OP fixture and ANON_META are what it left. OPPAYMENTS is the fixture after `--cleanup`
+  (no EPF packages), with its indexes in EPF_IDX. The test tablespaces ANON_IDX and EPF_IDX
+  exist in XEPDB1. Before the next EPF test: OP's fixture and one OP run (above), then
+  `ct_fixture`.
+- **OP's regression suite is older than commit 5e6f010** (the OP changes made before the EPF
+  work). `tests/regression/run_regression.sh` was last changed on 2026-10-22, and in the
+  container 457 of its checks fail and 250 pass, for three reasons that come from that commit:
+  - it calls `sql/00_run_op_anonymization.sql` with 25 parameters, but 5e6f010 added
+    `mask_master` and `mask_tx` (&26, &27). The engine then fails at its first step
+    (ORA-01400 on `anon_step_log.run_id`);
+  - it expects 576 inventory rows, but `inventory_op.csv` now gives 831;
+  - the ini of S23 has no MASK_* keys, which `--auto` needs.
+
+  None of the failures comes from the tablespace change. The batch file and `anon.sh` still
+  write the same inventory, and S0 passes. Bring the suite up to date (section 5) before relying
+  on it for OP.
 - **Test inputs from this session:**
   - broken `epf_utils`: replace `GetDataHashCode` with one that returns `TO_CHAR(1 / 0)` for
     one table;
@@ -236,6 +298,25 @@ ct_folder run1   # report.html, verify.txt, ...
     columns hold an empty LOB, none NULL; nullable LOB columns are NULL;
   - EPF's own ini: the screen and report.html name `config/anonymization_epf.ini`; without the
     file, `--auto` gives exit 1 and the template hint.
+  - third session, tablespaces: test tablespaces ANON_IDX and EPF_IDX in XEPDB1; two OP indexes
+    put in ANON_IDX and every OPPAYMENTS index in EPF_IDX. OP's run on a fresh fixture: exit 0,
+    PASS, "ANON_META on tablespaces USERS and ANON_IDX (indexes), like OP: created now",
+    ANON_META's tables in USERS and its 21 index segments in ANON_IDX, a quota on both. EPF's
+    dry run and run (`ct_run`, password login): exit 0, PASS, 38,961 rows, "EPF tables of
+    ANON_META on tablespaces USERS and EPF_IDX (indexes), like OPPAYMENTS", the 14 EPF index
+    segments in EPF_IDX, ANON_META given a quota on EPF_IDX. The manifest and report.html show
+    the tablespaces; no file of a run holds the password;
+  - third session, login: no ini (`ct_ask`): the database, the SYS password and the bank
+    details asked, connected as SYS, exit 0. `--auto` with no password: exit 1, "SYS_PASSWORD
+    is not set". The CDB root (`--sid localhost:1521/XE`): exit 1, "give the alias ... of its
+    pluggable database". A wrong password with `--auto`: exit 1, "Check the SYS password"; at
+    the question: asked three times, then exit 1. `--cleanup` with the password: exit 0. OP's
+    dry run with no database in the ini: asked the database, both passwords and the two bank
+    questions, no tablespace question, exit 0;
+  - third session, OP's Windows wrapper: no relay any more (the scratchpads were cleared), so
+    `Find-Tablespaces` and `Get-TablespaceText` were tested on their own: taken from
+    `anon.ps1` by its AST, sqlplus stubbed, 16 checks pass (both blank, both given,
+    placeholders, data only, none found, script failed, no session).
 
 ## 5. What is left, in order
 
@@ -250,17 +331,26 @@ some parts done), the how-to `22_epf_clone_runs.md`, and the user's answers:
 - commit: "commit all in main for now. once test is complete, we'll keep only what's necessary
   for release version." Done, with the exceptions in section 1.
 
+Done in the third session: the user's first clone runs read (section 3), EPF's login made
+OP's, the tablespaces found by OP and EPF.
+
 Left:
 
-1. **The user's runs on their clones**, following `22_epf_clone_runs.md`. They send back the
-   exit code, `report.html`, `verify.txt`, `manifest.txt` (`report.txt` and `console.log` for
-   exit code 1 or 2) and how the screen looked on a real terminal (colours, the status line,
-   dry run and `--cleanup`), which the container cannot show. Read the files, fix what they
-   show, test the fix in the container, and add the gaps a clone shows to the inventory.
-2. **A question to relay to the other workspace's AI, if useful:** which
+1. **The user's run on a fresh clone** (neither OP nor EPF anonymized before), from a new pull
+   of main, following `22_epf_clone_runs.md`: OP, then EPF, without an ini. The first runs were
+   on a clone anonymized before, so no EPF part ran. They send back the exit code,
+   `report.html`, `verify.txt`, `manifest.txt` (`report.txt` and `console.log` for exit code 1
+   or 2) and how the screen looked on a real terminal (colours, the status line, dry run and
+   `--cleanup`), which the container cannot show. Read the files, fix what they show, test the
+   fix in the container, and add the gaps a clone shows to the inventory. Check the
+   `tablespace_data`/`tablespace_index` lines of both manifests.
+2. **OP's regression suite, brought up to date with 5e6f010** (section 4): the two new
+   parameters of the engine, the inventory counts and the MASK_* keys of S23. Only after
+   that does the suite tell whether a change to `op/` breaks OP.
+3. **A question to relay to the other workspace's AI, if useful:** which
    `transmission_bank_param` keys hold values on the clones. The fixture has DNValue (3 rows)
    and FX_OTHER_KEY (4 rows, all NULL); the inventory decides only DNValue.
-3. **Once testing is complete (the user's word):** a release version that keeps only what is
+4. **Once testing is complete (the user's word):** a release version that keeps only what is
    needed. That means deleting the old `epf/sql` scripts and `epf/reference op wrapper script/`,
    and deciding about the notes in `unofficial docs`.
 

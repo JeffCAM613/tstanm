@@ -44,6 +44,11 @@ BEGIN
       EXECUTE IMMEDIATE 'ALTER USER anon_meta QUOTA UNLIMITED ON &tbs_data';
       DBMS_OUTPUT.PUT_LINE('  user anon_meta already exists - kept');
    END IF;
+   -- The index tablespace as well, when it is another one: an index of
+   -- anon_meta is anon_meta's, and needs its quota there.
+   IF UPPER('&tbs_index') <> UPPER('&tbs_data') THEN
+      EXECUTE IMMEDIATE 'ALTER USER anon_meta QUOTA UNLIMITED ON &tbs_index';
+   END IF;
 END;
 /
 

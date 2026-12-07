@@ -111,6 +111,9 @@ RE_ORACLE_ERROR='(ORA-[0-9]{5}|SP2-[0-9]{4}).*'
 RE_ORACLE_CODE='ORA-[0-9]{5}|SP2-[0-9]{4}'
 declare -A L_USER L_SECRET L_SYSDBA SECRET
 L_TNS=''
+# The tablespaces of ANON_META: TS_FOUND 1 when they are OP's
+# (run/tablespaces.sql), 0 when the ini names them.
+TS_FOUND=0
 
 # The tool's working files (the sessions' input and output), and a pipe
 # nothing writes to, read with a time limit to wait without a process.
@@ -1270,6 +1273,7 @@ write_manifest() {   # STATUS VERDICT EXIT_CODE
     printf -v stamp '%(%Y-%m-%d %H:%M:%S)T' -1
     (( STOP_ASKED )) && stop=Y
     m+=("run=$label" "mode=$RUN_MODE" "written_at=$stamp" "tool_version=$RUN_VERSION" "database=$RUN_DATABASE" "connect=$RUN_TNS")
+    m+=("tablespace_data=${SET[TABLESPACE_DATA]:-}" "tablespace_index=${SET[TABLESPACE_INDEX]:-}")
     for key in "${SWITCH_KEYS[@]}" MASK_BANK_ACCOUNT_DETAILS MASK_TRANSACTION_BANK_DETAILS APPROVE_STRUCTURE_ONLY_ACCOUNTS PARALLEL_DEGREE FAIL_ON_MISSING_OBJECT CUSTOM_INVENTORY; do
         m+=("${key,,}=${SET[$key]}")
     done
@@ -1297,8 +1301,7 @@ get_settings() {
     if (( ! interactive )); then
         for r in 'ORACLE_SID|the database (its alias in tnsnames.ora, or host:port/service)' \
                  'SYS_PASSWORD|the SYS password (or ANON_SYS_PASSWORD in the environment)' \
-                 'OP_PASSWORD|the OP password (or ANON_OP_PASSWORD in the environment)' \
-                 'TABLESPACE_DATA|the tablespace of the ANON_META tables'; do
+                 'OP_PASSWORD|the OP password (or ANON_OP_PASSWORD in the environment)'; do
             if ! test_given "${r%%|*}"; then
                 exit_tool $EXIT_ERROR "${r%%|*} is not set: ${r#*|}. --auto asks nothing: set it in config/anonymization.ini."
             fi
@@ -1317,22 +1320,12 @@ get_settings() {
         if ! test_given OP_PASSWORD; then read_password 'OP password'; SECRET[OP]=$PASSWORD; fi
         PASSWORD=''
     fi
-    if ! test_given TABLESPACE_DATA; then
-        write_ask 'Tablespaces of ANON_META'
-        write_out '   ANON_META holds the translations, the inventory and the run log: a few MB.'
-        read_answer 'Tablespace of its tables' '' "$re_ts" 'a tablespace name'
-        SET[TABLESPACE_DATA]=$ANSWER
-    fi
-    if ! test_given TABLESPACE_INDEX; then
-        if (( interactive )); then
-            read_answer 'Tablespace of its indexes' "${SET[TABLESPACE_DATA]}" "$re_ts" 'a tablespace name'
-            SET[TABLESPACE_INDEX]=$ANSWER
-        else
-            SET[TABLESPACE_INDEX]=${SET[TABLESPACE_DATA]}
-        fi
-    fi
+    # The tablespaces are never asked: those left blank are OP's, found once
+    # connected (find_tablespaces).
     for key in TABLESPACE_DATA TABLESPACE_INDEX; do
-        [[ ${SET[$key]} =~ $re_ts ]] || exit_tool $EXIT_ERROR "$key must be a tablespace name, not \"${SET[$key]}\"."
+        if test_given "$key" && ! [[ ${SET[$key]} =~ $re_ts ]]; then
+            exit_tool $EXIT_ERROR "$key must be a tablespace name, not \"${SET[$key]}\"."
+        fi
     done
 
     # The switches: the configuration file's, asked when blank (with the
@@ -1454,6 +1447,41 @@ connect_database() {   # INTERACTIVE
     done
 }
 
+# The tablespaces of ANON_META that config/anonymization.ini leaves blank:
+# OP's (run/tablespaces.sql, as SYS), where most of its tables are and where
+# most of its indexes are. TS_FOUND says so.
+find_tablespaces() {
+    local cmd line key data='' index='' got=0 err='' re='^ANON_TABLESPACES[|]([^|]*)[|]([^|]*)$' re_ts='^[A-Za-z][A-Za-z0-9_$#]*$'
+    TS_FOUND=0
+    test_given TABLESPACE_DATA && test_given TABLESPACE_INDEX && return 0
+    show_status '   Metadata           finding the tablespaces of OP'
+    script_line cmd "$RUN_SQL_DIR/tablespaces.sql"
+    sql_script SYS tablespaces '' "$cmd"
+    for line in "${OUT[@]}"; do
+        if [[ $line =~ $re ]]; then data=${BASH_REMATCH[1]}; index=${BASH_REMATCH[2]}; got=1; break; fi
+        [ -z "$err" ] && [[ $line =~ $RE_ORACLE_ERROR ]] && trim err "${BASH_REMATCH[0]}"
+    done
+    if (( ! got )); then
+        exit_tool $EXIT_ERROR "The tablespaces of OP could not be read (${err:-${SCRIPT_ERROR:-no answer}}): set TABLESPACE_DATA and TABLESPACE_INDEX in config/anonymization.ini. Nothing was changed."
+    fi
+    if ! test_given TABLESPACE_DATA; then SET[TABLESPACE_DATA]=$data; TS_FOUND=1; fi
+    if ! test_given TABLESPACE_INDEX; then SET[TABLESPACE_INDEX]=$index; TS_FOUND=1; fi
+    for key in TABLESPACE_DATA TABLESPACE_INDEX; do
+        if ! [[ ${SET[$key]} =~ $re_ts ]]; then
+            exit_tool $EXIT_ERROR "OP has no table in a permanent tablespace that is online, and no default tablespace: set $key in config/anonymization.ini. Nothing was changed."
+        fi
+    done
+}
+
+# How the screen names the tablespaces of ANON_META: "tablespace USERS", or
+# "tablespaces A and B (indexes)"; ", like OP" when they were found.
+tablespace_text() {   # VAR
+    local _t="tablespace ${SET[TABLESPACE_DATA]}"
+    [ "${SET[TABLESPACE_INDEX]}" != "${SET[TABLESPACE_DATA]}" ] && _t="tablespaces ${SET[TABLESPACE_DATA]} and ${SET[TABLESPACE_INDEX]} (indexes)"
+    (( TS_FOUND )) && _t+=', like OP'
+    printf -v "$1" '%s' "$_t"
+}
+
 # ----------------------------------------------------------------------------
 # Main
 # ----------------------------------------------------------------------------
@@ -1513,9 +1541,11 @@ invoke_run() {
     write_kv Database "$tns: connected as SYS and as OP (Oracle $oracle)"
     new_run_state "$TOOL_VERSION" "$CLI_DRYRUN" "$tns" "$SYS_DATABASE"
 
-    # ANON_META, created or brought up to date (as SYS).
+    # ANON_META, created or brought up to date (as SYS), on OP's tablespaces
+    # unless the ini names others.
     now
     STEP_STARTED=$NOW
+    find_tablespaces
     script_line cmd "$SQL_DIR/10_create_metadata_schema.sql" "${SET[TABLESPACE_DATA]}" "${SET[TABLESPACE_INDEX]}"
     sql_script SYS SYS status_metadata 'WHENEVER SQLERROR EXIT FAILURE' "$cmd" 'EXIT SUCCESS'
     (( ${#OUT[@]} > 0 )) && printf '%s\n' "${OUT[@]}" >> "$RUN_REPORT"
@@ -1545,7 +1575,8 @@ invoke_run() {
     shopt -u nocasematch
     now
     fmt_clock clock $((NOW - STEP_STARTED))
-    write_kv Metadata "ANON_META on tablespace ${SET[TABLESPACE_DATA]}: $what ($clock)"
+    tablespace_text text
+    write_kv Metadata "ANON_META on $text: $what ($clock)"
     (( STOP_ASKED )) && exit_tool $EXIT_STOPPED 'Stopped before the run began. Nothing in OP was changed.'
 
     # The worker session (as OP): the engine, the inventory, then the run.
