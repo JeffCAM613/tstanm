@@ -1,0 +1,420 @@
+-- ============================================================================
+-- EPF v4 metadata
+-- ============================================================================
+-- Run as SYS after the OP v4 metadata schema has been installed.
+--
+-- Usage:
+--   @epf/sql/10_create_metadata_schema.sql ANON_META OPPAYMENTS USERS USERS
+--
+-- EPF state is kept in separate tables so the EPF engine cannot overwrite OP
+-- run state or inventory. The target-data owner is OPPAYMENTS; only the
+-- metadata owner and engine owner are parameterized for isolated fixtures.
+-- Existing objects are preserved.
+-- ============================================================================
+
+DEFINE meta_owner = &1
+DEFINE epf_owner = &2
+DEFINE tbs_data = &3
+DEFINE tbs_index = &4
+
+SET SERVEROUTPUT ON SIZE UNLIMITED FORMAT WRAPPED
+SET FEEDBACK OFF
+SET VERIFY OFF
+SET ECHO OFF
+WHENEVER SQLERROR EXIT SQL.SQLCODE
+
+DECLARE
+   c_meta_owner CONSTANT VARCHAR2(128) := UPPER('&meta_owner');
+   c_epf_owner  CONSTANT VARCHAR2(128) := UPPER('&epf_owner');
+   c_tbs_data   CONSTANT VARCHAR2(128) := UPPER('&tbs_data');
+   c_tbs_index  CONSTANT VARCHAR2(128) := UPPER('&tbs_index');
+   v_count      PLS_INTEGER;
+
+   PROCEDURE ensure_table(p_name IN VARCHAR2, p_ddl IN VARCHAR2) IS
+      v_exists PLS_INTEGER;
+   BEGIN
+      SELECT COUNT(*)
+        INTO v_exists
+        FROM dba_tables
+       WHERE owner = c_meta_owner
+         AND table_name = UPPER(p_name);
+      IF v_exists = 0 THEN
+         EXECUTE IMMEDIATE p_ddl;
+         DBMS_OUTPUT.PUT_LINE('  created ' || LOWER(c_meta_owner) || '.' || LOWER(p_name));
+      ELSE
+         DBMS_OUTPUT.PUT_LINE('  kept ' || LOWER(c_meta_owner) || '.' || LOWER(p_name));
+      END IF;
+   END ensure_table;
+
+   PROCEDURE ensure_sequence(p_name IN VARCHAR2) IS
+      v_exists PLS_INTEGER;
+   BEGIN
+      SELECT COUNT(*)
+        INTO v_exists
+        FROM dba_sequences
+       WHERE sequence_owner = c_meta_owner
+         AND sequence_name = UPPER(p_name);
+      IF v_exists = 0 THEN
+         EXECUTE IMMEDIATE 'CREATE SEQUENCE ' || c_meta_owner || '.' || p_name
+                        || ' START WITH 1 INCREMENT BY 1 CACHE 100';
+         DBMS_OUTPUT.PUT_LINE('  created ' || LOWER(c_meta_owner) || '.' || LOWER(p_name));
+      END IF;
+   END ensure_sequence;
+
+   -- A privilege on an object outside ANON_META, given only when OPPAYMENTS
+   -- holds none (directly or through PUBLIC), and then written to epf_grant:
+   -- --cleanup (run/cleanup.sql) revokes what the tool gave, never what it found.
+   PROCEDURE give(p_owner IN VARCHAR2, p_object IN VARCHAR2, p_privilege IN VARCHAR2) IS
+      v_held PLS_INTEGER;
+   BEGIN
+      SELECT COUNT(*) INTO v_held FROM dba_tab_privs
+       WHERE owner = p_owner AND table_name = p_object AND privilege = p_privilege
+         AND grantee IN (c_epf_owner, 'PUBLIC');
+      IF v_held = 0 THEN
+         EXECUTE IMMEDIATE 'GRANT ' || p_privilege || ' ON ' || p_owner || '.' || p_object || ' TO ' || c_epf_owner;
+         EXECUTE IMMEDIATE 'MERGE INTO ' || c_meta_owner || '.epf_grant g'
+                        || ' USING (SELECT :1 o, :2 n, :3 p FROM dual) s'
+                        || ' ON (g.object_owner = s.o AND g.object_name = s.n AND g.privilege = s.p)'
+                        || ' WHEN NOT MATCHED THEN INSERT (object_owner, object_name, privilege) VALUES (s.o, s.n, s.p)'
+            USING p_owner, p_object, p_privilege;
+         DBMS_OUTPUT.PUT_LINE('  granted ' || p_privilege || ' on ' || LOWER(p_owner || '.' || p_object)
+                              || ' to ' || LOWER(c_epf_owner));
+      END IF;
+   END give;
+BEGIN
+   IF NOT REGEXP_LIKE(c_meta_owner, '^[A-Z][A-Z0-9_$#]{0,29}$')
+      OR NOT REGEXP_LIKE(c_epf_owner, '^[A-Z][A-Z0-9_$#]{0,29}$')
+      OR NOT REGEXP_LIKE(c_tbs_data, '^[A-Z][A-Z0-9_$#]{0,29}$')
+      OR NOT REGEXP_LIKE(c_tbs_index, '^[A-Z][A-Z0-9_$#]{0,29}$') THEN
+      RAISE_APPLICATION_ERROR(-20801, 'Invalid owner or tablespace name.');
+   END IF;
+
+   SELECT COUNT(*) INTO v_count FROM dba_users WHERE username = c_meta_owner;
+   IF v_count = 0 THEN
+      RAISE_APPLICATION_ERROR(-20802, c_meta_owner || ' must exist before EPF metadata is installed.');
+   END IF;
+
+   SELECT COUNT(*) INTO v_count FROM dba_users WHERE username = c_epf_owner;
+   IF v_count = 0 THEN
+      RAISE_APPLICATION_ERROR(-20803, c_epf_owner || ' must exist before the EPF engine is installed.');
+   END IF;
+
+   ensure_table('EPF_RUN', 'CREATE TABLE ' || c_meta_owner || '.epf_run (
+      run_id NUMBER NOT NULL,
+      op_run_id NUMBER NOT NULL,
+      run_mode VARCHAR2(10) NOT NULL,
+      status VARCHAR2(20) NOT NULL,
+      started_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+      finished_at TIMESTAMP,
+      db_name VARCHAR2(30) NOT NULL,
+      os_user VARCHAR2(60),
+      tool_version VARCHAR2(20) NOT NULL,
+      error_text VARCHAR2(4000),
+      stop_requested VARCHAR2(1) DEFAULT ''N'' NOT NULL,
+      CONSTRAINT pk_epf_run PRIMARY KEY (run_id)
+         USING INDEX TABLESPACE ' || c_tbs_index || ',
+      CONSTRAINT ck_epf_run_mode CHECK (run_mode IN (''EXECUTE'', ''DRYRUN'', ''A3_EXECUTE'', ''E2B_EXEC'', ''E2C_EXEC'', ''E2D_EXEC'', ''E2E_EXEC'')),
+      CONSTRAINT ck_epf_run_status CHECK (status IN
+         (''RUNNING'', ''COMPLETED'', ''FAILED'', ''REFUSED'', ''CANCELLED'', ''STOPPED'')),
+      CONSTRAINT ck_epf_run_stop CHECK (stop_requested IN (''Y'', ''N''))
+   ) TABLESPACE ' || c_tbs_data);
+
+   ensure_sequence('SEQ_EPF_RUN');
+
+   ensure_table('EPF_STEP_LOG', 'CREATE TABLE ' || c_meta_owner || '.epf_step_log (
+      run_id NUMBER NOT NULL,
+      step_id NUMBER NOT NULL,
+      logged_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+      phase VARCHAR2(40) NOT NULL,
+      object_name VARCHAR2(300),
+      rule VARCHAR2(20),
+      status VARCHAR2(20) NOT NULL,
+      rows_affected NUMBER,
+      elapsed_ms NUMBER,
+      message VARCHAR2(4000),
+      CONSTRAINT pk_epf_step_log PRIMARY KEY (run_id, step_id)
+         USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+
+   ensure_sequence('SEQ_EPF_STEP_LOG');
+
+   ensure_table('EPF_CHECK', 'CREATE TABLE ' || c_meta_owner || '.epf_check (
+      run_id NUMBER NOT NULL,
+      seq NUMBER NOT NULL,
+      code VARCHAR2(40) NOT NULL,
+      title VARCHAR2(200) NOT NULL,
+      status VARCHAR2(12) NOT NULL,
+      measure VARCHAR2(1000),
+      detail VARCHAR2(2000),
+      checked_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+      CONSTRAINT pk_epf_check PRIMARY KEY (run_id, code)
+         USING INDEX TABLESPACE ' || c_tbs_index || ',
+      CONSTRAINT ck_epf_check_status CHECK (status IN (''PASS'', ''WARN'', ''BLOCK''))
+   ) TABLESPACE ' || c_tbs_data);
+
+   ensure_table('EPF_INVENTORY', 'CREATE TABLE ' || c_meta_owner || '.epf_inventory (
+      table_name VARCHAR2(128) NOT NULL,
+      column_name VARCHAR2(128) NOT NULL,
+      rule VARCHAR2(20) NOT NULL,
+      category VARCHAR2(20) NOT NULL,
+      source VARCHAR2(10) DEFAULT ''BASE'' NOT NULL,
+      notes VARCHAR2(2000),
+      seq NUMBER,
+      CONSTRAINT pk_epf_inventory PRIMARY KEY (table_name, column_name, rule, category)
+         USING INDEX TABLESPACE ' || c_tbs_index || ',
+      CONSTRAINT ck_epf_inv_rule CHECK (rule IN
+         (''CODE'', ''NULL_OUT'', ''DESCRIPTION'', ''SELF_CODE'', ''DERIVE'', ''LABEL'',
+          ''RANDOM_DIGITS'', ''SYNTHETIC'', ''CODE_IN_TEXT'', ''TRANSLATE'', ''KEEP'',
+          ''HASH'', ''RESET'', ''INERT'', ''REVIEW''))
+   ) TABLESPACE ' || c_tbs_data);
+
+   SELECT COUNT(*) INTO v_count
+     FROM dba_constraints
+    WHERE owner = c_meta_owner
+      AND table_name = 'EPF_RUN'
+      AND constraint_name = 'CK_EPF_RUN_MODE';
+   IF v_count > 0 THEN
+      EXECUTE IMMEDIATE 'ALTER TABLE ' || c_meta_owner
+                     || '.epf_run DROP CONSTRAINT ck_epf_run_mode';
+   END IF;
+   EXECUTE IMMEDIATE 'ALTER TABLE ' || c_meta_owner
+                  || '.epf_run ADD CONSTRAINT ck_epf_run_mode'
+                  || ' CHECK (run_mode IN (''EXECUTE'', ''DRYRUN'', ''A3_EXECUTE'', ''E2B_EXEC'', ''E2C_EXEC'', ''E2D_EXEC'', ''E2E_EXEC''))';
+
+   ensure_table('EPF_SYNTHETIC_SECRET', 'CREATE TABLE ' || c_meta_owner || '.epf_synthetic_secret (
+      secret_id VARCHAR2(30) NOT NULL,
+      secret_value RAW(32) NOT NULL,
+      created_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+      CONSTRAINT pk_epf_synthetic_secret PRIMARY KEY (secret_id)
+         USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+
+   ensure_table('EPF_SYNTHETIC_MAP', 'CREATE TABLE ' || c_meta_owner || '.epf_synthetic_map (
+      rule_name VARCHAR2(40) NOT NULL,
+      scope_key VARCHAR2(40) NOT NULL,
+      source_hash RAW(32) NOT NULL,
+      synthetic_value VARCHAR2(4000),
+      synthetic_aux VARCHAR2(4000),
+      created_run_id NUMBER NOT NULL,
+      created_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+      CONSTRAINT pk_epf_synthetic_map PRIMARY KEY (rule_name, scope_key, source_hash)
+         USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+
+   ensure_table('EPF_SYNTHETIC_STATE', 'CREATE TABLE ' || c_meta_owner || '.epf_synthetic_state (
+      state_key VARCHAR2(40) NOT NULL,
+      state_value VARCHAR2(100) NOT NULL,
+      updated_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+      CONSTRAINT pk_epf_synthetic_state PRIMARY KEY (state_key)
+         USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+
+   SELECT COUNT(*) INTO v_count
+     FROM dba_indexes
+    WHERE owner = c_meta_owner
+      AND index_name = 'IX_EPF_SYNTH_MAP_OUTPUT';
+   IF v_count = 0 THEN
+      EXECUTE IMMEDIATE 'CREATE INDEX ' || c_meta_owner || '.ix_epf_synth_map_output'
+                     || ' ON ' || c_meta_owner
+                     || '.epf_synthetic_map (rule_name, scope_key, synthetic_value)'
+                     || ' TABLESPACE ' || c_tbs_index;
+   END IF;
+
+   -- E2b typed translations from OP's code_map, plus replacement -> itself so a
+   -- rerun finds nothing to change. The key rejects an ambiguous or overlapping map.
+   ensure_table('EPF_CODE_LOOKUP', 'CREATE TABLE ' || c_meta_owner || '.epf_code_lookup (
+      domain VARCHAR2(20) NOT NULL,
+      src VARCHAR2(80) NOT NULL,
+      dst VARCHAR2(80) NOT NULL,
+      CONSTRAINT pk_epf_code_lookup PRIMARY KEY (domain, src)
+         USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+
+   -- E2c: the distinct originals of one reference domain with their source hash,
+   -- visible only to the session and emptied at every commit or rollback.
+   ensure_table('EPF_REF_SOURCE', 'CREATE GLOBAL TEMPORARY TABLE ' || c_meta_owner || '.epf_ref_source (
+      src_value VARCHAR2(4000) NOT NULL,
+      source_hash RAW(32) NOT NULL,
+      keep_flag NUMBER(1) NOT NULL,
+      state NUMBER(1) DEFAULT 0 NOT NULL
+   ) ON COMMIT DELETE ROWS');
+
+   -- E2c: the OP operation numbers (histo_operation.num_operation, histo_reglement.op_finance),
+   -- loaded once per run so that "is this an OP number" is a primary-key probe even on a copy
+   -- whose OP tables have no index on those columns.
+   ensure_table('EPF_OP_NUMBERS', 'CREATE GLOBAL TEMPORARY TABLE ' || c_meta_owner || '.epf_op_numbers (
+      num NUMBER NOT NULL,
+      CONSTRAINT pk_epf_op_numbers PRIMARY KEY (num)
+   ) ON COMMIT DELETE ROWS');
+
+   -- 0.9.0: the one-run shape (run/*.sql and run_epf_anonymization.sh).
+   -- The bank-details answer of the run.
+   SELECT COUNT(*) INTO v_count FROM dba_tab_columns
+    WHERE owner = c_meta_owner AND table_name = 'EPF_RUN' AND column_name = 'MASK_BANK';
+   IF v_count = 0 THEN
+      EXECUTE IMMEDIATE 'ALTER TABLE ' || c_meta_owner || '.epf_run ADD (mask_bank VARCHAR2(1))';
+      DBMS_OUTPUT.PUT_LINE('  migrated ' || LOWER(c_meta_owner) || '.epf_run: mask_bank');
+   END IF;
+   -- The checks as the screen shows them: needed, state, what happens, what to do.
+   FOR c IN (SELECT 'NEEDED' col, 'VARCHAR2(10)' typ FROM dual
+             UNION ALL SELECT 'STATE', 'VARCHAR2(60)' FROM dual
+             UNION ALL SELECT 'WHAT_HAPPENS', 'VARCHAR2(1000)' FROM dual
+             UNION ALL SELECT 'WHAT_TO_DO', 'VARCHAR2(1000)' FROM dual) LOOP
+      SELECT COUNT(*) INTO v_count FROM dba_tab_columns
+       WHERE owner = c_meta_owner AND table_name = 'EPF_CHECK' AND column_name = c.col;
+      IF v_count = 0 THEN
+         EXECUTE IMMEDIATE 'ALTER TABLE ' || c_meta_owner || '.epf_check ADD (' || c.col || ' ' || c.typ || ')';
+         DBMS_OUTPUT.PUT_LINE('  migrated ' || LOWER(c_meta_owner) || '.epf_check: ' || LOWER(c.col));
+      END IF;
+   END LOOP;
+
+   -- Where a run is now, for its live view (one row per run, autonomous writes).
+   ensure_table('EPF_PROGRESS', 'CREATE TABLE ' || c_meta_owner || '.epf_progress (
+      run_id NUMBER NOT NULL,
+      phase VARCHAR2(30),
+      stage VARCHAR2(200),
+      items_done NUMBER,
+      items_total NUMBER,
+      weight_done NUMBER,
+      object_weight NUMBER,
+      weight_total NUMBER,
+      object_name VARCHAR2(300),
+      first_step NUMBER,
+      object_started TIMESTAMP,
+      phase_started TIMESTAMP,
+      CONSTRAINT pk_epf_progress PRIMARY KEY (run_id)
+         USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+
+   -- config/inventory_epf.csv as the run loaded it, row by row: what the
+   -- verification checks, independently of the lists inside the packages.
+   ensure_table('EPF_ITEM', 'CREATE TABLE ' || c_meta_owner || '.epf_item (
+      seq NUMBER NOT NULL,
+      table_name VARCHAR2(128) NOT NULL,
+      column_name VARCHAR2(128) NOT NULL,
+      rule VARCHAR2(20) NOT NULL,
+      category VARCHAR2(30) NOT NULL,
+      source VARCHAR2(10) NOT NULL,
+      notes VARCHAR2(4000),
+      CONSTRAINT pk_epf_item PRIMARY KEY (seq)
+         USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+
+   -- Every trigger a run disabled, written before it is disabled: the run (or
+   -- run/recover.sql) enables exactly these again, and no other.
+   ensure_table('EPF_TRIGGER_STATE', 'CREATE TABLE ' || c_meta_owner || '.epf_trigger_state (
+      run_id NUMBER NOT NULL,
+      trigger_owner VARCHAR2(128) NOT NULL,
+      trigger_name VARCHAR2(128) NOT NULL,
+      table_name VARCHAR2(128),
+      disabled_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+      enabled_at TIMESTAMP,
+      CONSTRAINT pk_epf_trigger_state PRIMARY KEY (run_id, trigger_owner, trigger_name)
+         USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+
+   -- The latest verification (epf/verify/verify_epf_coverage.sql), of the run it names.
+   ensure_table('EPF_VERIFY_RESULT', 'CREATE TABLE ' || c_meta_owner || '.epf_verify_result (
+      run_id NUMBER,
+      part VARCHAR2(30) NOT NULL,
+      status VARCHAR2(10) NOT NULL,
+      bad_rows NUMBER,
+      total_rows NUMBER,
+      check_name VARCHAR2(300) NOT NULL,
+      detail VARCHAR2(2000),
+      checked_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL
+   ) TABLESPACE ' || c_tbs_data);
+
+   -- The undo settings of the database before a run changed them for its work
+   -- (run/tune.sql): put back at the end of the run, or by run/recover.sql.
+   ensure_table('EPF_TUNE', 'CREATE TABLE ' || c_meta_owner || '.epf_tune (
+      name VARCHAR2(30) NOT NULL,
+      value VARCHAR2(200),
+      run_id NUMBER,
+      saved_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+      CONSTRAINT pk_epf_tune PRIMARY KEY (name) USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+
+   -- The privileges the tool gave OPPAYMENTS on objects outside ANON_META that it
+   -- did not hold before (SYS.DBMS_CRYPTO; the OP tables of part 60): --cleanup
+   -- revokes these, with every privilege OPPAYMENTS holds on ANON_META.
+   ensure_table('EPF_GRANT', 'CREATE TABLE ' || c_meta_owner || '.epf_grant (
+      object_owner VARCHAR2(128) NOT NULL,
+      object_name VARCHAR2(128) NOT NULL,
+      privilege VARCHAR2(40) NOT NULL,
+      granted_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+      CONSTRAINT pk_epf_grant PRIMARY KEY (object_owner, object_name, privilege)
+         USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+
+   EXECUTE IMMEDIATE 'INSERT INTO ' || c_meta_owner
+                  || '.epf_synthetic_secret (secret_id, secret_value)'
+                  || ' SELECT ''A3'', SYS.DBMS_CRYPTO.RANDOMBYTES(32) FROM dual'
+                  || ' WHERE NOT EXISTS (SELECT 1 FROM ' || c_meta_owner
+                  || '.epf_synthetic_secret WHERE secret_id = ''A3'')';
+
+   IF c_meta_owner <> c_epf_owner THEN
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' || c_meta_owner
+                     || '.epf_inventory TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT ON ' || c_meta_owner
+                     || '.epf_synthetic_secret TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' || c_meta_owner
+                     || '.epf_synthetic_map TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' || c_meta_owner
+                     || '.epf_synthetic_state TO ' || c_epf_owner;
+      give('SYS', 'DBMS_CRYPTO', 'EXECUTE');
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE ON ' || c_meta_owner
+                     || '.epf_run TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT ON ' || c_meta_owner
+                     || '.epf_step_log TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE ON ' || c_meta_owner
+                     || '.epf_check TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT ON ' || c_meta_owner || '.seq_epf_run TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT ON ' || c_meta_owner || '.seq_epf_step_log TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' || c_meta_owner || '.epf_progress TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT ON ' || c_meta_owner || '.epf_item TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE ON ' || c_meta_owner || '.epf_trigger_state TO ' || c_epf_owner;
+
+      SELECT COUNT(*) INTO v_count
+        FROM dba_tables
+       WHERE owner = c_meta_owner AND table_name = 'ANON_RUN';
+      IF v_count = 0 THEN
+         RAISE_APPLICATION_ERROR(-20804,
+            c_meta_owner || '.ANON_RUN is missing; install OP v4 metadata before EPF.');
+      END IF;
+      EXECUTE IMMEDIATE 'GRANT SELECT ON ' || c_meta_owner || '.anon_run TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' || c_meta_owner
+                     || '.epf_code_lookup TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' || c_meta_owner
+                     || '.epf_ref_source TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' || c_meta_owner
+                     || '.epf_op_numbers TO ' || c_epf_owner;
+
+      SELECT COUNT(*) INTO v_count
+        FROM dba_tables
+       WHERE owner = c_meta_owner AND table_name = 'CODE_MAP';
+      IF v_count = 0 THEN
+         RAISE_APPLICATION_ERROR(-20805,
+            c_meta_owner || '.CODE_MAP is missing; run the OP anonymization before EPF.');
+      END IF;
+      EXECUTE IMMEDIATE 'GRANT SELECT ON ' || c_meta_owner || '.code_map TO ' || c_epf_owner;
+
+      -- E2b records BIC parts first seen in EPF in OP's map, so a bank is one
+      -- replacement in OP and in EPF.
+      SELECT COUNT(*) INTO v_count
+        FROM dba_tables
+       WHERE owner = c_meta_owner AND table_name = 'COMPONENT_MAP';
+      IF v_count = 0 THEN
+         RAISE_APPLICATION_ERROR(-20806,
+            c_meta_owner || '.COMPONENT_MAP is missing; run the OP anonymization before EPF.');
+      END IF;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT ON ' || c_meta_owner || '.component_map TO ' || c_epf_owner;
+   ELSE
+      give('SYS', 'DBMS_CRYPTO', 'EXECUTE');
+   END IF;
+
+   COMMIT;
+   DBMS_OUTPUT.PUT_LINE('EPF metadata ready. OP metadata and OP tables were not changed.');
+END;
+/
+

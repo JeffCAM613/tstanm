@@ -1,83 +1,89 @@
-# epf/ — not yet ported
+# epf/: the EPF (OPPAYMENTS) anonymization
 
-The EPF (`OPPAYMENTS`) anonymization has **not** been rebuilt on the v4 architecture yet. It still
-runs from the original location:
+This tool anonymizes the OPPAYMENTS schema of a restored copy of an EPF database. OP must have
+been anonymized on that copy first, because EPF takes the replacements that OP recorded in
+`anon_meta.code_map`. It runs on Linux, on the database host, with bash 4.2 or later. What it
+covers is listed in `config/inventory_epf.csv`.
+
+## Files
+
+| Path | What it holds |
+|------|---------------|
+| `run_epf_anonymization.sh` | The launcher |
+| `lib/` | The wrapper (`epf.sh`) and the programs that draw its screen and its report |
+| `sql/10_*.sql` to `sql/66_*.sql` | The EPF tables of ANON_META, the engine and its nine parts. Every run installs them |
+| `sql/run/` | The wrapper's entry scripts (plan, start, status, recover, tune, cleanup, ...) |
+| `verify/verify_epf_coverage.sql` | The verifier: read-only and independent of the engine |
+| `sql/run_*`, `sql/verify_e2*`, other `sql/*.sql` | Scripts of the earlier version, kept for reference until the tests are done |
+
+## Configuration
+
+EPF has its own file, `config/anonymization_epf.ini`. Copy it from
+`config/anonymization_epf.template.ini`. OP's `anonymization.ini` is not read. The keys are:
+
+- `ORACLE_SID`, `SYS_PASSWORD` (leave it blank), `ORACLE_PDB`;
+- `TABLESPACE_DATA`, `TABLESPACE_INDEX`;
+- `MASK_TRANSACTION_BANK_DETAILS`, `EPF_CUSTOM_INVENTORY`.
+
+The template explains each key. With `SYS_PASSWORD` blank, on the database host, the tool logs in
+with `/ as sysdba`.
+
+## Use
 
 ```
-Anonymization_EPF/
-├─ sql/start_epf_anonymization.bat        ← entry point
-├─ sql/start_anonymous_epf.sql            ← orchestrator, phases A–H
-├─ sql/anonymize_epf_itr1.sql             ← phase B: code cascade from OP
-├─ sql/anonymize_epf_itr2.sql             ← phase D: users, free text, addresses
-├─ sql/anonymize_epf_phase7_refdata.sql   ← phase E: REF_TIERS, REF_BANK_BRANCHE
-├─ sql/anonymize_epf_phase8_swift_audit.sql
-├─ sql/anonymize_epf_phase9_op_bic_bban.sql
-├─ sql/bic/1..5                           ← phase C: BIC components + payment amounts
-└─ sql/verify_epf_anon_coverage_final.sql
+bash epf/run_epf_anonymization.sh --dryrun     # what a run would change; changes no data
+bash epf/run_epf_anonymization.sh              # the run: checks, shows, asks for YES
+bash epf/run_epf_anonymization.sh --cleanup    # when done with the copy: takes the tool out of OPPAYMENTS
+bash epf/run_epf_anonymization.sh --help       # every option
 ```
 
-**Order is unchanged: OP must complete before EPF.** EPF phase B reads the code mapping OP
-produces. Until the port is done, that means the *v3* mapping table — so if you run v4's OP
-anonymization, EPF phase B will not find what it expects. Run both halves from the same generation
-until this is resolved.
+## How a run works
 
-## What the port involves
+- **Nine parts, in order:** account numbers, party and account codes, bank identifiers (BIC),
+  references, key/value fields, free text, labels, codes in text and users, settings and hashes.
+  Each part is one transaction. A new run resumes from the first part not done.
+- **Checks:** 20 checks run before any change. When a required check is not met, the run is
+  refused and nothing is changed.
+- **While it works:** it disables the UPDATE triggers of OPPAYMENTS that are enabled, and enables
+  the same triggers again at the end. It keeps the undo for 60 s and puts the setting back at
+  the end. Where the redo is smaller, it makes it four groups of 1 GB (not in a pluggable
+  database). `--no-tune` leaves the redo and the undo as they are.
+- **Ctrl+C:** asks for a stop. The part under way finishes, the triggers are enabled again, and
+  the run ends with exit code 5.
+- **At the end:** the verifier runs.
 
-Most of the work is writing `config/inventory_epf.csv`. The engine, run state, logging, dry run and
-verifier are schema-agnostic and already handle a second inventory.
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | PASS (or a dry run that completed) |
+| 1 | Failed, or not started (refused by its checks, or not confirmed) |
+| 2 | FAIL: client data is still present, or a hash is stale |
+| 3 | REVIEW REQUIRED: text columns with no rule, or values left for review |
+| 4 | INCOMPLETE: the bank details of the payments were kept |
+| 5 | Stopped with Ctrl+C |
 
-The EPF-specific pieces that do *not* fit the inventory model and will need engine support or
-dedicated steps:
+Every run, dry runs included, leaves a folder `epf/logs/<date>_<time>_E-<run>/`. It holds
+`report.html`, `report.txt`, `verify.txt`, `console.log`, `results.txt`, `manifest.txt` and
+`inventory.sql`.
 
-| Piece | Why it doesn't fit |
-|---|---|
-| **BIC/SWIFT component anonymization** (`bic/1..4`) | A BIC decomposes into bank/country/location/branch sub-fields, each mapped independently and reassembled. Not a whole-column replacement. |
-| **Payment amounts** (`bic/5`) | Numeric perturbation, not identifier mapping. |
-| **Password reset + hashcode recalculation** (phase H) | Application-specific; must run last, and users cannot log in without it. |
-| **Orphan code synthesis** (phase A) | EPF codes with no OP counterpart get generated mappings so the cascade is total. |
+## The verifier by hand
 
-## Carry this into the port: a verifier must not share the engine's assumptions
+Start sqlplus from the folder of the tree:
 
-Learned the hard way on OP, and it cost a run that reported `PASS` on a database with live client
-data in it.
+```
+sqlplus / as sysdba
+ALTER SESSION SET CONTAINER = <PDB>;            -- only for a pluggable database
+@epf/verify/verify_epf_coverage.sql [run id]    -- no run id: the last completed run
+```
 
-`verify_op_coverage.sql` originally restricted its residual search **the same way the engine
-does** — for a column declared `BANK_ACCOUNT`, it looked only for bank-account codes, because that
-is all the engine would have substituted. That felt correct. It is not.
+Exit codes: 0 PASS, 2 FAIL, 3 REVIEW, 4 DISABLED, 1 could not run.
 
-`param_cpta_reg_gen.compte_ana` was declared `BANK_ACCOUNT` but actually held **counterparty**
-codes. The engine skipped them because of the declared category. The verifier skipped them for the
-identical reason. Engine and verifier agreed, both were wrong, and five rows of real client data
-survived a run that reported clean.
+The verifier shares definitions with the engine (what a replacement looks like), never its
+scope. It searches every listed column for original values, including the ones the engine
+skipped. On OP, a verifier that reused the engine's assumptions could only confirm them, and a
+run reported PASS with client data still present.
 
-**A verifier that re-applies the engine's assumptions can only ever confirm them.** It cannot detect
-an assumption that is itself wrong — which is the most likely kind of mistake in an inventory
-assembled by hand.
+## Tests
 
-The rule, for the EPF verifier:
-
-| Share with the engine | Never share with the engine |
-|---|---|
-| **Definitions** — what an anonymized value looks like: the `E_`/`P_`/`T_`/`CB_` prefixes, the `ANONYMIZED` mask marker | **Scope** — which rows or columns are worth looking at |
-| | **Restrictions** — any filter the engine applied for correctness or performance |
-
-Concretely: search the **full** mapping for every identifier column whatever its declared category,
-and let the check be stricter than the run. If it fails on a column the engine deliberately skipped,
-that is the check doing its job — make the message explain why, rather than narrowing the search.
-
-EPF has more of these restrictions than OP did, not fewer: BIC components are matched by
-sub-field, payment amounts by numeric range, orphan codes by a synthetic mapping. Each is a place
-where the verifier could quietly inherit the engine's blind spot.
-
-Full detail in [../unofficial docs/10_test_log.md](../unofficial%20docs/10_test_log.md), defect T8.
-
-## What v4 already took from EPF
-
-- The `epf_anon_log` run-logging pattern, generalized into `anon_meta.anon_step_log`.
-- The residual-value check from `verify_epf_anon_coverage_final.sql` PART 6 — asking "is any *real*
-  identifier still present?" rather than "does this value look anonymized?" — which is now the
-  primary check in `op/verify/verify_op_coverage.sql`.
-- Correct escaped `LIKE … ESCAPE '\'` prefix matching, which the EPF verifier got right and the OP
-  one did not.
-
-See [../unofficial docs/05_history.md](../unofficial%20docs/05_history.md) for the full comparison.
+`tests/regression/epf/` holds the tests in the Docker container: the fixture, the helpers
+(`epf_container.sh`, whose header lists them) and the verifier's negative test
+(`epf_corrupt.sql`).

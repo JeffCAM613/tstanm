@@ -1,0 +1,264 @@
+# EPF v4: handover for the next session (2026-12-07)
+
+For the session that takes over the EPF (OPPAYMENTS) anonymization in this workspace. Read
+this file, then `unofficial docs/20_epf_review.md` (the review and its list of fixes).
+`epf/EPF-session-Handover.md` is the handover of the user's other workspace, where most of
+EPF was first built. It names clients: read it if needed, never commit it.
+
+**Overall: about 93% of the EPF script.** The approved scope was items 1-4 of section 4 of
+`20_epf_review.md`, and all four are done. The container tests found and fixed three bugs
+(section 3). A second session on 2026-12-07 finished the container tests and wrote the how-to
+for the user's runs (`22_epf_clone_runs.md`). It gave EPF its own ini file, rewrote
+`epf/README.md`, and committed the work on main. What is left is the user's runs on their
+clones (section 5).
+
+## 1. Ground rules from the user (still in force)
+
+- OP (`op/`) is the reference: do not modify it. EPF copies OP's architecture, wrapper and
+  live output "as close as possible".
+- Never expose or log a password. In the container the SYS password is
+  `printenv ORACLE_PASSWORD`, read inside the container only: never print it.
+- The user runs the launchers on the clones themselves (they have host root and sysdba). You
+  support them: you never run the real anonymization unless they ask. The clones are
+  throwaway copies the user can refresh at any time.
+- Do not drop ANON_META or change any instance without the user's say-so.
+- Leave no `.opauth_*` or `.pwbak_*` files (in the Oracle owner's home) or temporary passwords
+  on a host.
+- The repo is public (github.com/JeffCAM613/tstanm). Keep client and instance names, real BICs
+  and account numbers out of tracked files. Never commit `epf/05_*.md`, `epf/06_*.md`,
+  `epf/07_*.md`, `epf/EPF-session-Handover.md`, or any SQL file that names a client. Commit
+  only when the user asks. On 2026-12-07 the user asked to commit everything on main for now,
+  and to keep only what the release needs once testing is complete. Left out of that commit:
+  the four notes above; `epf/sql/verify_e2c_keyvalue.sql` and `verify_e2c_refs.sql`, which
+  name instances; `unofficial docs/EPF-Anonymization/03_*.md` and `04_*.md`, which name an
+  instance and the user's work id; and the 16 `op/` and `config/` files that were changed
+  before that session.
+- The user wants an EPF-only launcher in the style of OP's `op/run_op_anonymization.sh`, not
+  a combined OP+EPF script. No CSV-driven parts ("no need"). The package lists have no
+  generator: gaps are found by checking a clone after a run, then added to the inventory.
+- Reply style: short replies, one next action at a time, questions with the ask tool, and the
+  overall % of the EPF script in every reply.
+- Never press Docker Desktop's "Reset to factory defaults".
+- No Python on this machine: edit with the Edit tool, sed or awk. `epf/` files and
+  `config/inventory_epf.csv` use LF line endings; OP's SQL and `config/inventory_op.csv`
+  use CRLF.
+
+## 2. How EPF works now
+
+- `epf/run_epf_anonymization.sh` → `epf/lib/epf.sh` (a fork of `op/lib/anon.sh`), plus
+  `epf_screen.sh`, `epf_results.awk`, `epf_end.awk` and `epf_html.awk`. The entry scripts in
+  `epf/sql/run/*.sql` print `ANON_...|` lines, as OP's do.
+- One run per launch. A worker session runs the run while a second session watches it.
+  Engine `oppayments.epf_anon_engine` 0.9.0. Nine parts, one transaction each, in order: A3,
+  CODES, BIC, REFS, KEYVALUE, NULLOUT, LABELS, TEXT, CONFIG. A new run resumes from the first
+  part not done.
+- Checks: `run/plan.sql` runs checks 11-18, then `epf_anon_engine.preflight` runs 1-10, 19
+  and 20. A REQUIRED check that is not met refuses the run (`-20818`, REFUSED, exit 1).
+- Configuration: `config/anonymization_epf.ini`, EPF's own file (the user wants OP and EPF
+  configured apart). Template: `config/anonymization_epf.template.ini`. OP's
+  `anonymization.ini` and its template are not read or changed.
+- Login: `/ as sysdba` on the host (ORACLE_SID = a local instance), or a TNS alias with the
+  SYS password (asked for, or `ANON_SYS_PASSWORD` with `--auto`). `ORACLE_PDB` names the
+  pluggable database.
+- Options:
+  - `--dryrun`, `--auto`, `--force`, `--verbose`, `--no-open`, `--no-color`;
+  - `--sid <SID>`, `--bank y|n`, `--no-tune`;
+  - `--cleanup` (new), `--inventory <file>`, `--help`.
+  - Removed options say what replaces them: `--from`, `--rehearse`, `--check`, `--install`,
+    `--tune`, `--untune`.
+- Exit codes: 0 PASS (or a completed dry run), 1 failed or not started, 2 FAIL, 3 REVIEW
+  REQUIRED, 4 INCOMPLETE, 5 stopped with Ctrl+C.
+- Every run leaves a folder in `epf/logs/` with `report.html`, `report.txt`, `verify.txt`,
+  `console.log`, `results.txt`, `manifest.txt` and `inventory.sql`.
+- Tuning: redo becomes 4 groups of 1 GB (they stay); undo_retention is 60 while the run works
+  and is put back after it (`run/tune.sql`, `--no-tune`). The redo of a pluggable database is
+  left as it is.
+- Verifier: `epf/verify/verify_epf_coverage.sql [run id]` is read-only and independent of the
+  engine.
+  - Results are PASS, FAIL, REVIEW, DISABLED, WARN, INFO or SKIP.
+  - Exit codes: 0, 2 (FAIL), 3 (REVIEW), 4 (DISABLED); 1 means it could not run.
+  - The wrapper runs it at the end of every run.
+
+## 3. What this workspace changed (committed on main on 2026-12-07, except section 1)
+
+Review section 3, by item number:
+
+| # | Fix | Where |
+|---|-----|-------|
+| 1-6, 9 | The wrapper replaced. A stop is a request: the part under way finishes, its triggers are enabled again, and the run ends STOPPED. The dry run's text says it installs the tool | `epf/lib/*`, `epf/sql/run/*` |
+| 7 | REVIEW values: check 10 is now OPTIONAL, the values are left as they are, the run ends REVIEW REQUIRED (exit 3) | `30_install_engine.sql`, `66_install_e2e.sql` |
+| 8 | Only the triggers a run disabled are enabled again (`epf_trigger_state`) | engine, `run/recover.sql` |
+| 10 | Fatal errors (`fatal()`: -28, -1012, -1013, -1089, -3113, -3114, -3135) are re-raised by every per-row handler | 60, 63, 65, 66 |
+| 11 | A hash the application function cannot compute is logged as a warning (phase HASH_FAILED). It shows under "Good to know" | 60, 63, 65, 66, `epf_results.awk` |
+| 12 | One run per launch: the preflight (and its scan of PAYMENT) runs once, not before each of 13 slices | engine, wrapper |
+| 13 | The recounts inside the same transaction were removed | 62, 63, 64 |
+| 14 | Undo: the run's tuning, see section 2 | `run/tune.sql` |
+| 15 | New check 19, "Payment hash as stored": up to 20 random payments, the stored hash against the one the run computes. All differ: REQUIRED and refused. Some differ: a warning | `30_install_engine.sql` |
+| 16 | E2e checks 3,000 rows chosen at random, not the first 3,000 | 66 |
+| 18 | Redo: as many members as the existing groups, OMF and ASM handled, nothing done in a PDB or when the recovery area is over 70% full | `run/tune.sql` |
+| 19 | **`--cleanup`** (this session), see below | `epf.sh`, `run/cleanup.sql`, 10, 60 |
+
+Other changes:
+
+- **EPF-D8, unknown keys:** now check 20 "Every key with a value known" (REQUIRED). It runs
+  before any data is changed, so a refusal changes nothing. Part 62 checks again.
+- **NOT NULL LOB columns** are given an empty LOB (act EMPTY in 63), not NULL.
+- **transmission_bank_param.value:** the inventory (row 834) and part 55 now agree. Under key
+  DNValue, a DN (`cn=...,o=<bic>,o=swift`) has its BIC replaced; any other shape is replaced
+  whole. The verifier found the mismatch.
+- **REFS performance bug:** a cartesian join in part 60 was fixed in an earlier session.
+- **FAIL wording:** now "client data is still present, or a hash is stale" (`epf.sh`,
+  `epf_end.awk`, `epf_html.awk`).
+- **Check 19 needed level (this session):** REQUIRED unless it is partly met. All matching
+  passes, none matching refuses the run, some matching warns.
+- **PDB hints (this session):** for a pluggable database, the STATUS, VERIFY and recover
+  hints read `ORACLE_SID=XE sqlplus / as sysdba, then ALTER SESSION SET CONTAINER = XEPDB1;
+  and @epf/sql/run/status.sql 42` (`script_hint` in `epf.sh`). OP has no PDB case.
+- **Dry run after a run (this session, a bug the tests found):** `run_slice` skipped done parts
+  only when applying. A dry run after a completed run rehearsed done parts and failed
+  (ORA-20931 in A3: the replacements were taken for originals). Done parts are now skipped
+  by the dry run too, which then ends "a run would change nothing".
+- **Hash failures in parts 50 and 55 (this session, a bug the tests found):** their three
+  hash loops (payment, bulk payment, data hash) had no per-row handler, so one row the
+  application function could not hash rolled the whole part back. Both now have the
+  `fatal()` re-raise and a HASH_FAILED warning per table, like 60, 63, 65 and 66.
+- **Good to know:** a warning several parts gave alike is shown once (`epf_results.awk`).
+- **NOT NULL LOB in a dry run (second session, a bug the tests found):** the dry run's LOB
+  sample (`time_lob_samples` in 63) set only the columns emptied to NULL. A table whose only
+  LOB is NOT NULL got `UPDATE ... SET  WHERE` and failed with ORA-01747, so the dry run ended
+  FAILED (exit 1) and changed nothing. The sample now sets every active column with
+  `value_sql`, as `apply_nullout` does. The run itself was not affected.
+- **EPF's own ini (second session):** `epf.sh`, `epf_end.awk`, `epf_html.awk` and
+  `epf_container.sh` name `config/anonymization_epf.ini`. Without it, `--auto` stops (exit 1)
+  and says to copy the template.
+- **`epf/README.md` (second session):** rewritten in one page: the files, the ini, use, how a
+  run works, exit codes, the verifier, the tests.
+
+**`--cleanup` (review item 19)**, implemented in `epf/sql/run/cleanup.sql` and
+`invoke_cleanup` in `epf.sh`:
+
+- **What it does:**
+  - drops the ten EPF packages from OPPAYMENTS (an explicit list, so the application's
+    `EPF_UTILS` stays);
+  - revokes every privilege OPPAYMENTS holds on ANON_META objects;
+  - revokes the privileges recorded in the new `anon_meta.epf_grant` table.
+- **The grant record:** `10_create_metadata_schema.sql` (`give()`, for SYS.DBMS_CRYPTO) and
+  part 60 (SELECT on op.histo_operation and op.histo_reglement) record a grant only when they
+  give it, that is when OPPAYMENTS held no such privilege before, directly or through PUBLIC.
+  So a privilege the application already had is never revoked.
+- **Not revoked:** grants given before this change, on copies where the tool ran earlier.
+- **When it refuses:** while a run works, while a run is still RUNNING, while a trigger a run
+  disabled is still disabled, or while `epf_tune` holds undo settings not put back. The
+  message gives the `recover.sql` command to run first. `recover.sql` needs the engine,
+  which is why these cases block the cleanup.
+- **What stays:** ANON_META keeps its data. A next run reinstalls the tool.
+- **Tested in the container:** help text; `--cleanup --dryrun` refused; cleanup after a run
+  (10 packages dropped, 47 privileges revoked); a reinstall run recording the three grants;
+  a blocked cleanup (fake `epf_tune` row); a full cleanup (10 packages, 50 privileges,
+  record emptied).
+
+## 4. Testing in the container
+
+Use the helpers in `tests/regression/epf/epf_container.sh`; its header lists every function:
+
+```bash
+source tests/regression/epf/epf_container.sh /c/Users/Asus/AppData/Local/Temp/epf_out
+ct_sync          # the tree and config/anonymization_epf.ini (/ as sysdba, XE, PDB XEPDB1)
+ct_fixture       # rebuild OPPAYMENTS (needs the OP fixture + one OP run, both in the container)
+ct_run run1 --auto --force; tail -30 "$CT_OUT/run1.txt"
+ct_folder run1   # report.html, verify.txt, ...
+```
+
+- **The container's state now:** the fixture was anonymized by runs E-000304 (A3, then
+  stopped) and E-000307 (the other eight parts, PASS). `attachment.attachment_content` and
+  `transmission_log.tr_log` are NOT NULL there. The stand-ins are the normal ones. Run
+  `ct_fixture` before the next test: it rebuilds the tables (LOBs nullable again) and the
+  stand-ins.
+- **Test inputs from this session:**
+  - broken `epf_utils`: replace `GetDataHashCode` with one that returns `TO_CHAR(1 / 0)` for
+    one table;
+  - a REVIEW value: an UPDATE of a CHAR column whose `anon_meta.epf_item` rule is REVIEW;
+  - an unknown key: `UPDATE oppayments.bulk_payment_additional_info SET key =
+    'ZZ_UNKNOWN_KEY', value = 'x' WHERE key = '70' AND ROWNUM = 1`;
+  - Ctrl+C: the container has no `pgrep`/`ps`. Find the `bash .../epf/lib/epf.sh` process
+    through `/proc/*/cmdline` (keep the one whose parent is not epf.sh; pipe the search script
+    to `docker exec -i anonv4-xe bash -s` so it does not match itself), then `kill -INT` it;
+  - a part slow enough for a Ctrl+C mid-part: the `payment_utils` body of
+    `epf_fixture_build.sql` (lines 213-239) with `DBMS_SESSION.SLEEP(0.01);` after the first
+    BEGIN, piped to `ct_sys`. A3 then takes about 33 s on 3,000 payments. Pipe the original
+    lines to put it back;
+  - NOT NULL LOBs: fill the NULL values of `attachment.attachment_content` and
+    `transmission_log.tr_log`, COMMIT, then `ALTER TABLE ... MODIFY <col> NOT NULL`;
+  - "nothing changed" for a dry run: a fingerprint of OPPAYMENTS before and after, the sum of
+    `ORA_HASH` per column, and of the LOB lengths and counts (`COUNT(lob)` is ORA-00932: count
+    `DBMS_LOB.GETLENGTH(lob)`).
+- **Gotchas:**
+  - `ct_sys` takes one statement per line; two statements on one line fail with ORA-00933.
+  - XE has no SYS.DBMS_OBFUSCATION_TOOLKIT: the fixture creates a stand-in in OPPAYMENTS
+    (DBMS_CRYPTO MD5). Client 19c databases have the SYS package and its public synonym.
+  - The pmon process is `xe_pmon_XE`.
+  - The browser pane cannot screenshot local files: check report.html with grep.
+- **Verifier negative test:** `ct_corrupt`, then
+  `ct_script epf/verify/verify_epf_coverage.sql`. Expected: 20 FAIL, 2 REVIEW, 1 WARN, exit 2.
+- **Results so far:**
+  - run E-000042: PASS, 38,961 rows in 0:10, checks 10, 19 and 20 ok;
+  - the verifier's negative test caught every fault in the right part;
+  - a bad run id gives exit 1;
+  - `--cleanup` as above;
+  - dry run: exit 0;
+  - refusal by check 20: exit 1, "Nothing was changed";
+  - Ctrl+C: exit 5, STOPPED, the 11 triggers enabled again, and the trigger that was
+    disabled before the run stays disabled. The INT came before the first part, so nothing
+    had been changed;
+  - REVIEW value plus broken `epf_utils`: DONE, exit 3 REVIEW REQUIRED, the HASH_FAILED
+    warning under Good to know and in report.html, the verifier says REVIEW for
+    `transmission_contract.hashcode`;
+  - dry run after that run: every part "done by E-000302: skipped", exit 0;
+  - INCOMPLETE (`ct_sync n`): exit 4;
+  - password login (`--sid localhost:1521/XEPDB1`, `ANON_SYS_PASSWORD`): connected as SYS,
+    and no file holds the password;
+  - `--cleanup` on a fresh fixture: the fixture's own DBMS_CRYPTO grant stays and the
+    stand-in stays VALID;
+  - all 12 install scripts compile (`ct_install`);
+  - second session: Ctrl+C in the middle of A3 (E-000304). A3 went on to 100% (17,468 rows),
+    the eight other parts "not run", exit 5, STOPPED, 11 triggers enabled again and the one
+    disabled before stayed disabled, undo put back, no EPF session left;
+  - dry run with A3 done (E-000306, after the LOB fix): A3 "done by E-000304: skipped", the
+    others counted, exit 0, the fingerprint the same before and after. Both NOT NULL LOB tables
+    were sampled and rolled back;
+  - the resume run (E-000307): the eight parts, PASS, exit 0. The 40 rows of both NOT NULL LOB
+    columns hold an empty LOB, none NULL; nullable LOB columns are NULL;
+  - EPF's own ini: the screen and report.html name `config/anonymization_epf.ini`; without the
+    file, `--auto` gives exit 1 and the template hint.
+
+## 5. What is left, in order
+
+Done in the second session: the container tests (Ctrl+C mid-part, NOT NULL LOB, dry run with
+some parts done), the how-to `22_epf_clone_runs.md`, and the user's answers:
+
+- obsolete scripts in `epf/sql`: **keep them** until the testing succeeds (maybe needed as
+  reference);
+- `epf/README.md`: rewritten short;
+- ini: **EPF gets its own config files**: "if user only cares about op, no need to touch epf
+  files". Done: `config/anonymization_epf.ini` and its template; OP's ini is untouched;
+- commit: "commit all in main for now. once test is complete, we'll keep only what's necessary
+  for release version." Done, with the exceptions in section 1.
+
+Left:
+
+1. **The user's runs on their clones**, following `22_epf_clone_runs.md`. They send back the
+   exit code, `report.html`, `verify.txt`, `manifest.txt` (`report.txt` and `console.log` for
+   exit code 1 or 2) and how the screen looked on a real terminal (colours, the status line,
+   dry run and `--cleanup`), which the container cannot show. Read the files, fix what they
+   show, test the fix in the container, and add the gaps a clone shows to the inventory.
+2. **A question to relay to the other workspace's AI, if useful:** which
+   `transmission_bank_param` keys hold values on the clones. The fixture has DNValue (3 rows)
+   and FX_OTHER_KEY (4 rows, all NULL); the inventory decides only DNValue.
+3. **Once testing is complete (the user's word):** a release version that keeps only what is
+   needed. That means deleting the old `epf/sql` scripts and `epf/reference op wrapper script/`,
+   and deciding about the notes in `unofficial docs`.
+
+## 6. Memory
+
+The memory index (`MEMORY.md`) points to `epf-review-20.md` (this work) and
+`oracle-sandbox-testing.md` (the container). Update both when a step above is done.

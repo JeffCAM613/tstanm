@@ -1,0 +1,946 @@
+# ============================================================================
+# EPF Anonymization - Coverage inventory (DRAFT of the review, EPF-E1)
+# ============================================================================
+# THE SINGLE SOURCE OF TRUTH for what the EPF anonymization does to OPPAYMENTS.
+# Read by (once the EPF engine exists): the engine, the dry run, the verifier
+# and the coverage document. Same file layout as inventory_op.csv.
+#
+# FORMAT: table_name,column_name,rule,category,source,notes
+#   Lines starting with # are comments. Blank lines are ignored. Case-insensitive.
+#   A column name of * means: every character column of the table that has no row of its own.
+#
+# EVERY CHARACTER AND LOB COLUMN IS CLASSIFIED. Columns of type NUMBER and DATE are kept
+# by type (ids, amounts, flags, dates) and have no row. A column nobody classified is a
+# finding that stops the run before anything changes. So is a KEY of a key/value table
+# that no row names, and a value of the OP side that has no translation.
+#
+# RULE (OP rules, same meaning):
+#   CODE          Replace the identifier with the translation OP applied (anon_meta.code_map).
+#                 For the BIC categories, the part is replaced from anon_meta.component_map;
+#                 a part OP never saw is allocated by the EPF engine by the same rules and
+#                 written to the same table, so a bank is one replacement in OP and in EPF.
+#   NULL_OUT      Free text / PII -> NULL (a marker if NOT NULL; the row's own id if the column
+#                 is in a unique key). ALWAYS applied unless the row has [switch: ...].
+#   DESCRIPTION   A label -> the owning identity's replacement. Category USER: the login.
+#   SELF_CODE     A sensitive attribute -> the owning identity's replacement. Category USER: the login.
+# RULE (new for EPF):
+#   LABEL         (category NONE) Non-null screen-facing text -> [label=PREFIX_] + the row's single-column primary key; deterministic. NULL stays NULL. The prefix is required in notes. Preflight fails if the key is missing or the complete label exceeds the column width; never truncate a label.
+#   RANDOM_DIGITS (category NONE) Format-carrying codes (SIRET, clearing codes) -> each letter/digit replaced by a random digit; length and separators kept; NULL stays NULL; the paired *_clear_prefix stays KEEP so REF_CLEARING_CODE regex lookups still match. Legacy ITR2 steps 16/17 approach, corrected (full-length randomness, prefix not overwritten).
+#   SYNTHETIC     (category NONE) Non-null troubleshooting data -> deterministic synthetic values that preserve field presence, required format and linked relationships; NULL stays NULL. Recompute checksums and transform matching reference data consistently. Never retain source text or identifiers.
+#   CODE_IN_TEXT  Replace each WORD of the text that is an original party / account code by its
+#                 replacement (a condition, a quoted list). The other words stay.
+#   TRANSLATE     A reference the client assigned, joined BY VALUE across tables (an external id,
+#                 a file name): the same original gives the same replacement in every column of
+#                 the same domain (the category). Nothing else is readable in it.
+#   KEEP          Classified; nothing changes. The category says why:
+#                   LOGIN      a login of an EPF user - kept on purpose, as OP keeps its logins
+#                   CONFIG     configuration of the product (names of profiles, workflows)
+#                   STATIC     shipped with the product, the same for every client
+#                   TECHNICAL  a code, flag or type with few distinct values
+#                   COUNTRY    a country: kept, as OP keeps the country of a BIC
+#                   REFERENCE  a number made by the system or the bank, no identity in it
+#                   AMOUNT, DATE   not changed (OP-AMT-01)
+#                   PUBLIC     public market or standard data
+#                   RANDOM     a random id
+#   HASH          Recompute the row hash with the application's own function, as the LAST step.
+#                 Category PAYMENT: payment_utils.GetPaymentHash / GetBulkPaymentHash.
+#                 Category DATA:    epf_utils.GetDataHashCode.
+#   RESET         Password reset (legacy phase H): epf_utils.BCRYPT_ENCRYPT('EPF').
+#   INERT         The copy must not reach anything real: the value is replaced by a placeholder
+#                 of its kind (SECRET, USER, URL, HOST, MAIL, PATH).
+#   REVIEW        Classified, but undecided: the run STOPS if the column or key holds a row.
+#
+# COLUMN OPTIONS - [bracketed] words at the start of the notes field (OP's, plus new ones)
+#   [only-if: <col> in (<v>, ...)]   [only-if: <col> not in (...)]   like OP
+#   [only-if: <col> like (<pattern>, ...)]   [only-if: <col> not like (...)]    NEW - % matches any text
+#   [else: NULL_OUT]    CODE. A value that is no identity of the domain is emptied instead of kept.
+#   [layout: <name>]    CODE with a BIC category. How the BIC sits in the value:
+#                         22C       SWIFT common reference: bank1(4) loc1(2) rate(4) bank2(4) loc2(2)
+#                         SWIFT-A   SWIFT option A: an optional /account line, then the BIC
+#                         DN        SwiftNet distinguished name: cn=...,o=<bank BIC>,o=swift
+#                         BIC12     BIC8 + terminal letter + branch
+#                         PARTS     the value of a column that equals bank + country + location + branch of
+#                                   the SAME row (the last part may be absent): rebuilt from the replacements
+#                                   of those parts. Any other value follows [else: ...].
+#   [list: quoted]      CODE_IN_TEXT. The value is a comma-separated list of quoted codes.
+#   [switch: PAYMENT_BANK_DETAILS]   NULL_OUT. Follows the run's choice (Y: emptied; N: kept for
+#                         troubleshooting) - the EPF counterpart of MASK_TRANSACTION_BANK_DETAILS.
+# ============================================================================
+
+table_name,column_name,rule,category,source,notes
+
+# ============================================================================
+# GROUP A - PAYMENTS CORE
+# ============================================================================
+# --- PAYMENT
+payment,entity_code,CODE,PARTY,BASE,
+payment,beneficiary_code,CODE,PARTY,BASE,
+payment,benef_bank_code,CODE,PARTY,BASE,
+payment,portfolio_code,CODE,PARTY,BASE,
+payment,final_corresp_code,CODE,PARTY,BASE,
+payment,interm_corresp_code,CODE,PARTY,BASE,
+payment,subsidiary_code,CODE,PARTY,BASE,
+payment,entity_account_code,CODE,BANK_ACCOUNT,BASE,
+payment,benef_account_code,CODE,BANK_ACCOUNT,BASE,
+payment,subsidiary_account_code,CODE,BANK_ACCOUNT,BASE,
+payment,entity_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+payment,entity_bank_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+payment,entity_account_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+payment,portfolio_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+payment,beneficiary_codebis,SYNTHETIC,NONE,BASE,Second user code; synthetic non-null token preserves the populated branch and repeat relationships
+payment,benef_bank_codebis,SYNTHETIC,NONE,BASE,Second user code; synthetic non-null token preserves the populated branch and repeat relationships
+payment,benef_account_codebis,SYNTHETIC,NONE,BASE,Second user code; synthetic non-null token preserves the populated branch and repeat relationships
+payment,final_corresp_codebis,SYNTHETIC,NONE,BASE,Second user code; synthetic non-null token preserves the populated branch and repeat relationships
+payment,interm_corresp_codebis,SYNTHETIC,NONE,BASE,Second user code; synthetic non-null token preserves the populated branch and repeat relationships
+payment,subsidiary_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+payment,subsidiary_account_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+payment,benef_description,LABEL,NONE,BASE,Name of the beneficiary or of an intermediary [label=BENEF_]
+payment,final_corresp_description,LABEL,NONE,BASE,Name of the beneficiary or of an intermediary [label=FC_]
+payment,interm_corresp_description,LABEL,NONE,BASE,Name of the beneficiary or of an intermediary [label=IC_]
+payment,subsidiary_description,NULL_OUT,NONE,BASE,Name of the beneficiary or of an intermediary
+payment,benef_address1,LABEL,NONE,BASE,Address line [label=ADDR1_]
+payment,benef_address2,LABEL,NONE,BASE,Address line [label=ADDR2_]
+payment,benef_address3,LABEL,NONE,BASE,Address line [label=ADDR3_]
+payment,benef_address4,LABEL,NONE,BASE,Address line [label=ADDR4_]
+payment,benef_address5,LABEL,NONE,BASE,Address line [label=ADDR5_]
+payment,benef_bank_address1,LABEL,NONE,BASE,Address line [label=BBANK_ADDR1_]
+payment,benef_bank_address2,LABEL,NONE,BASE,Address line [label=BBANK_ADDR2_]
+payment,benef_bank_address3,LABEL,NONE,BASE,Address line [label=BBANK_ADDR3_]
+payment,benef_bank_address4,LABEL,NONE,BASE,Address line [label=BBANK_ADDR4_]
+payment,benef_bank_address5,LABEL,NONE,BASE,Address line [label=BBANK_ADDR5_]
+payment,final_corresp_address1,LABEL,NONE,BASE,Address line [label=FC_ADDR1_]
+payment,final_corresp_address2,LABEL,NONE,BASE,Address line [label=FC_ADDR2_]
+payment,final_corresp_address3,LABEL,NONE,BASE,Address line [label=FC_ADDR3_]
+payment,final_corresp_address4,LABEL,NONE,BASE,Address line [label=FC_ADDR4_]
+payment,final_corresp_address5,LABEL,NONE,BASE,Address line [label=FC_ADDR5_]
+payment,interm_corresp_address1,LABEL,NONE,BASE,Address line [label=IC_ADDR1_]
+payment,interm_corresp_address2,LABEL,NONE,BASE,Address line [label=IC_ADDR2_]
+payment,interm_corresp_address3,LABEL,NONE,BASE,Address line [label=IC_ADDR3_]
+payment,interm_corresp_address4,LABEL,NONE,BASE,Address line [label=IC_ADDR4_]
+payment,interm_corresp_address5,LABEL,NONE,BASE,Address line [label=IC_ADDR5_]
+payment,subsidiary_address1,NULL_OUT,NONE,BASE,Address line
+payment,subsidiary_address2,NULL_OUT,NONE,BASE,Address line
+payment,subsidiary_address3,NULL_OUT,NONE,BASE,Address line
+payment,subsidiary_address4,NULL_OUT,NONE,BASE,Address line
+payment,subsidiary_address5,NULL_OUT,NONE,BASE,Address line
+payment,benef_bank_description,LABEL,NONE,BASE,Name of the beneficiary bank [label=BBANK_]
+payment,benef_account_description,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Beneficiary account as displayed: an account number
+payment,subsidiary_account_description,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Beneficiary account as displayed: an account number
+payment,benef_account_bban,SYNTHETIC,NONE,BASE,[synthetic: BENEF_ACCOUNT] Country-compatible BBAN; use the same synthetic tuple as its matching REF_BANK_ACCOUNT record
+payment,subsidiary_account_bban,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Account number (BBAN) of the beneficiary
+payment,benef_account_iban,SYNTHETIC,NONE,BASE,[synthetic: BENEF_ACCOUNT] Recompute 2 check digits from retained country and synthetic BBAN; preserve NULL
+payment,subsidiary_account_iban,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] IBAN check digits (2 characters)
+payment,entity_clear_code,RANDOM_DIGITS,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Clearing code (sort code, routing number): names a bank and a branch; app checks only the REF_CLEARING_CODE regex for the kept prefix (no lookup/checksum)
+payment,benef_clear_code,RANDOM_DIGITS,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Clearing code (sort code, routing number): names a bank and a branch; app checks only the REF_CLEARING_CODE regex for the kept prefix (no lookup/checksum)
+payment,entity_clear_prefix,KEEP,PUBLIC,BASE,Type of clearing system: public standard
+payment,benef_clear_prefix,KEEP,PUBLIC,BASE,Type of clearing system: public standard
+payment,benef_swift_bank_code,CODE,BIC_BANK,BASE,Bank part of a BIC
+payment,fc_swift_bank_code,CODE,BIC_BANK,BASE,Bank part of a BIC
+payment,ic_swift_bank_code,CODE,BIC_BANK,BASE,Bank part of a BIC
+payment,benef_swift_location_code,CODE,BIC_LOCATION,BASE,Location part of a BIC
+payment,fc_swift_location_code,CODE,BIC_LOCATION,BASE,Location part of a BIC
+payment,ic_swift_location_code,CODE,BIC_LOCATION,BASE,Location part of a BIC
+payment,benef_swift_branch_code,CODE,BIC_BRANCH,BASE,Branch part of a BIC - XXX is kept
+payment,fc_swift_branch_code,CODE,BIC_BRANCH,BASE,Branch part of a BIC - XXX is kept
+payment,ic_swift_branch_code,CODE,BIC_BRANCH,BASE,Branch part of a BIC - XXX is kept
+payment,benef_swift_country_code,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+payment,fc_swift_country_code,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+payment,ic_swift_country_code,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+payment,benef_account_isocountry,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+payment,subsidiary_account_isocountry,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+payment,benef_country,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+payment,benef_bank_country,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+payment,region,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+payment,payment_short_comment,LABEL,NONE,BASE,Free text typed by the user [label=COMMENT_]
+payment,payment_long_comment,LABEL,NONE,BASE,Free text typed by the user [label=COMMENT_]
+payment,remittance_info,SYNTHETIC,NONE,BASE,Replace text with safe synthetic text preserving non-null status and required length/character shape
+payment,remittance_id,LABEL,NONE,BASE,Reference typed by the user, joined to nothing [label=REM_]
+payment,bill_number,LABEL,NONE,BASE,Reference typed by the user, joined to nothing [label=BILL_]
+payment,referred_doc,LABEL,NONE,BASE,Reference typed by the user, joined to nothing [label=DOC_]
+payment,entity_siret,RANDOM_DIGITS,NONE,BASE,Company registration number; app shows it read-only (maxLength 14) and exports it as-is (AFB320 14-char field; ISO omitted when empty); no checksum check
+payment,ged_link,NULL_OUT,NONE,BASE,Link to a document in the client document system
+payment,end_to_end_id,TRANSLATE,PAYMENT_REF,BASE,End-to-end id: the same value is in IMPORT_AUDIT_MESSAGES; shares the PAYMENT_REF domain with external_id (equal on 98% of payments that have both)
+payment,external_id,TRANSLATE,PAYMENT_REF,BASE,Id of the payment in the sending system: the same value is in IMPORT_AUDIT_MESSAGES; shares the PAYMENT_REF domain with end_to_end_id
+payment,user_id,KEEP,LOGIN,BASE,Login of an EPF user: kept (decision EPF-D2); system names such as OP, FILE and GXP appear too
+payment,signer_user_id,KEEP,LOGIN,BASE,Login of an EPF user: kept (decision EPF-D2); system names such as OP, FILE and GXP appear too
+payment,origin,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,post,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,payment_mode,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,flow_item,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,currency_1,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,currency_2,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,benef_account_currency,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,subsidiary_account_currency,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,benef_account_type,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,subsidiary_account_type,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,entity_account_type,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,charge_beerer,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,batch_booking,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,transaction_type,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,warning,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment,economic_code,KEEP,TECHNICAL,BASE,Economic (balance of payments) code: 21 distinct values in 591 K rows on one copy, 99.99% of the rows in the public list REF_ECONOMIC_CODE; 5 distinct values on the other. Some equal an OP party code by coincidence
+payment,hashcode,HASH,PAYMENT,BASE,Row hash, recomputed by payment_utils.GetPaymentHash after the last change
+# --- BULK_PAYMENT
+bulk_payment,entity_code,CODE,PARTY,BASE,
+bulk_payment,portfolio_code,CODE,PARTY,BASE,
+bulk_payment,entity_bank_code,CODE,PARTY,BASE,
+bulk_payment,entity_account_code,CODE,BANK_ACCOUNT,BASE,
+bulk_payment,entity_codebis,NULL_OUT,NONE,BASE,Second code typed by the user
+bulk_payment,entity_bank_codebis,NULL_OUT,NONE,BASE,Second code typed by the user
+bulk_payment,entity_account_codebis,NULL_OUT,NONE,BASE,Second code typed by the user
+bulk_payment,portfolio_codebis,NULL_OUT,NONE,BASE,Second code typed by the user
+bulk_payment,counterparty_bic,CODE,BIC,BASE,BIC of the counterparty bank
+bulk_payment,rest_api_bic,CODE,BIC,BASE,BIC of the counterparty bank
+bulk_payment,file_bic,CODE,BIC,BASE,[layout: BIC12] BIC of the file sender: 12 characters (BIC8, terminal letter, branch); the engine needs the BIC12 layout
+bulk_payment,external_id,TRANSLATE,BULK_EXT,BASE,Id of the bulk in the sending system: the same value is in IMPORT_AUDIT, IMPORT_AUDIT_MESSAGES and PAYMENT_ADDITIONAL_INFO
+bulk_payment,transmission_message_digest,NULL_OUT,NONE,BASE,Digest of a transmitted message: stale once the content changes
+bulk_payment,transmission_compagnion_digest,NULL_OUT,NONE,BASE,Digest of a transmitted message: stale once the content changes
+bulk_payment,last_comment,NULL_OUT,NONE,BASE,Free text typed by the user
+bulk_payment,origin,KEEP,TECHNICAL,BASE,Code or flag of the application
+bulk_payment,post,KEEP,TECHNICAL,BASE,Code or flag of the application
+bulk_payment,payment_mode,KEEP,TECHNICAL,BASE,Code or flag of the application
+bulk_payment,currency_1,KEEP,TECHNICAL,BASE,Code or flag of the application
+bulk_payment,batch_booking,KEEP,TECHNICAL,BASE,Code or flag of the application
+bulk_payment,type,KEEP,TECHNICAL,BASE,Code or flag of the application
+bulk_payment,hashcode,HASH,PAYMENT,BASE,Row hash, recomputed by payment_utils.GetBulkPaymentHash (chains the hashes of its payments)
+# --- ADMIN_TEMPLATE
+admin_template,entity_code,CODE,PARTY,BASE,
+admin_template,beneficiary_code,CODE,PARTY,BASE,
+admin_template,benef_bank_code,CODE,PARTY,BASE,
+admin_template,portfolio_code,CODE,PARTY,BASE,
+admin_template,final_corresp_code,CODE,PARTY,BASE,
+admin_template,interm_corresp_code,CODE,PARTY,BASE,
+admin_template,subsidiary_code,CODE,PARTY,BASE,
+admin_template,entity_account_code,CODE,BANK_ACCOUNT,BASE,
+admin_template,benef_account_code,CODE,BANK_ACCOUNT,BASE,
+admin_template,subsidiary_account_code,CODE,BANK_ACCOUNT,BASE,
+admin_template,beneficiary_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+admin_template,benef_bank_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+admin_template,benef_account_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+admin_template,final_corresp_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+admin_template,interm_corresp_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+admin_template,subsidiary_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+admin_template,subsidiary_account_codebis,NULL_OUT,NONE,BASE,Second code typed by the user: names, IBANs and BICs, most of them no OP code
+admin_template,benef_description,LABEL,NONE,BASE,Name of the beneficiary or of an intermediary [label=BENEF_]
+admin_template,final_corresp_description,LABEL,NONE,BASE,Name of the beneficiary or of an intermediary [label=FC_]
+admin_template,interm_corresp_description,NULL_OUT,NONE,BASE,Name of the beneficiary or of an intermediary
+admin_template,subsidiary_description,NULL_OUT,NONE,BASE,Name of the beneficiary or of an intermediary
+admin_template,benef_address1,LABEL,NONE,BASE,Address line [label=ADDR1_]
+admin_template,benef_address2,LABEL,NONE,BASE,Address line [label=ADDR2_]
+admin_template,benef_address3,LABEL,NONE,BASE,Address line [label=ADDR3_]
+admin_template,benef_address4,LABEL,NONE,BASE,Address line [label=ADDR4_]
+admin_template,benef_address5,LABEL,NONE,BASE,Address line [label=ADDR5_]
+admin_template,benef_bank_address1,LABEL,NONE,BASE,Address line [label=BBANK_ADDR1_]
+admin_template,benef_bank_address2,LABEL,NONE,BASE,Address line [label=BBANK_ADDR2_]
+admin_template,benef_bank_address3,LABEL,NONE,BASE,Address line [label=BBANK_ADDR3_]
+admin_template,benef_bank_address4,LABEL,NONE,BASE,Address line [label=BBANK_ADDR4_]
+admin_template,benef_bank_address5,LABEL,NONE,BASE,Address line [label=BBANK_ADDR5_]
+admin_template,final_corresp_address1,NULL_OUT,NONE,BASE,Address line
+admin_template,final_corresp_address2,NULL_OUT,NONE,BASE,Address line
+admin_template,final_corresp_address3,NULL_OUT,NONE,BASE,Address line
+admin_template,final_corresp_address4,LABEL,NONE,BASE,Address line [label=FC_ADDR4_]
+admin_template,final_corresp_address5,NULL_OUT,NONE,BASE,Address line
+admin_template,interm_corresp_address1,NULL_OUT,NONE,BASE,Address line
+admin_template,interm_corresp_address2,NULL_OUT,NONE,BASE,Address line
+admin_template,interm_corresp_address3,NULL_OUT,NONE,BASE,Address line
+admin_template,interm_corresp_address4,NULL_OUT,NONE,BASE,Address line
+admin_template,interm_corresp_address5,NULL_OUT,NONE,BASE,Address line
+admin_template,subsidiary_address1,NULL_OUT,NONE,BASE,Address line
+admin_template,subsidiary_address2,NULL_OUT,NONE,BASE,Address line
+admin_template,subsidiary_address3,NULL_OUT,NONE,BASE,Address line
+admin_template,subsidiary_address4,NULL_OUT,NONE,BASE,Address line
+admin_template,subsidiary_address5,NULL_OUT,NONE,BASE,Address line
+admin_template,benef_bank_description,LABEL,NONE,BASE,Name of the beneficiary bank [label=BBANK_]
+admin_template,benef_account_description,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Beneficiary account as displayed: an account number
+admin_template,subsidiary_account_description,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Beneficiary account as displayed: an account number
+admin_template,benef_account_bban,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Account number (BBAN) of the beneficiary
+admin_template,subsidiary_account_bban,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Account number (BBAN) of the beneficiary
+admin_template,benef_account_iban,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] IBAN check digits (2 characters)
+admin_template,subsidiary_account_iban,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] IBAN check digits (2 characters)
+admin_template,entity_clear_code,RANDOM_DIGITS,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Clearing code (sort code, routing number): names a bank and a branch; app checks only the REF_CLEARING_CODE regex for the kept prefix (no lookup/checksum)
+admin_template,benef_clear_code,RANDOM_DIGITS,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Clearing code (sort code, routing number): names a bank and a branch; app checks only the REF_CLEARING_CODE regex for the kept prefix (no lookup/checksum)
+admin_template,entity_clear_prefix,KEEP,PUBLIC,BASE,Type of clearing system: public standard
+admin_template,benef_clear_prefix,KEEP,PUBLIC,BASE,Type of clearing system: public standard
+admin_template,benef_swift_bank_code,CODE,BIC_BANK,BASE,Bank part of a BIC
+admin_template,fc_swift_bank_code,CODE,BIC_BANK,BASE,Bank part of a BIC
+admin_template,ic_swift_bank_code,CODE,BIC_BANK,BASE,Bank part of a BIC
+admin_template,benef_swift_location_code,CODE,BIC_LOCATION,BASE,Location part of a BIC
+admin_template,fc_swift_location_code,CODE,BIC_LOCATION,BASE,Location part of a BIC
+admin_template,ic_swift_location_code,CODE,BIC_LOCATION,BASE,Location part of a BIC
+admin_template,benef_swift_branch_code,CODE,BIC_BRANCH,BASE,Branch part of a BIC - XXX is kept
+admin_template,fc_swift_branch_code,CODE,BIC_BRANCH,BASE,Branch part of a BIC - XXX is kept
+admin_template,ic_swift_branch_code,CODE,BIC_BRANCH,BASE,Branch part of a BIC - XXX is kept
+admin_template,benef_swift_country_code,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+admin_template,fc_swift_country_code,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+admin_template,ic_swift_country_code,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+admin_template,benef_account_isocountry,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+admin_template,subsidiary_account_isocountry,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+admin_template,benef_country,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+admin_template,benef_bank_country,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+admin_template,region,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+admin_template,payment_short_comment,LABEL,NONE,BASE,Free text typed by the user [label=COMMENT_]
+admin_template,payment_long_comment,LABEL,NONE,BASE,Free text typed by the user [label=COMMENT_]
+admin_template,remittance_info,NULL_OUT,NONE,BASE,Remittance text: invoice numbers, names
+admin_template,remittance_id,NULL_OUT,NONE,BASE,Reference typed by the user, joined to nothing
+admin_template,bill_number,NULL_OUT,NONE,BASE,Reference typed by the user, joined to nothing
+admin_template,referred_doc,NULL_OUT,NONE,BASE,Reference typed by the user, joined to nothing
+admin_template,entity_siret,RANDOM_DIGITS,NONE,BASE,Company registration number; app shows it read-only (maxLength 14) and exports it as-is (AFB320 14-char field; ISO omitted when empty); no checksum check
+admin_template,end_to_end_id,TRANSLATE,PAYMENT_REF,BASE,End-to-end id: the same value is in IMPORT_AUDIT_MESSAGES
+admin_template,user_id,KEEP,LOGIN,BASE,Login of an EPF user: kept (decision EPF-D2); system names such as OP, FILE and GXP appear too
+admin_template,signer_user_id,KEEP,LOGIN,BASE,Login of an EPF user: kept (decision EPF-D2); system names such as OP, FILE and GXP appear too
+admin_template,origin,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,post,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,payment_mode,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,flow_item,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,currency_1,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,currency_2,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,benef_account_currency,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,subsidiary_account_currency,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,benef_account_type,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,subsidiary_account_type,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,entity_account_type,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,charge_beerer,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,batch_booking,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,transaction_type,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,warning,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+admin_template,economic_code,KEEP,TECHNICAL,BASE,Economic (balance of payments) code: 21 distinct values in 591 K rows on one copy, 99.99% of the rows in the public list REF_ECONOMIC_CODE; 5 distinct values on the other. Some equal an OP party code by coincidence
+admin_template,hashcode,HASH,PAYMENT,BASE,Row hash of a template: the function is to confirm
+admin_template,code,LABEL,NONE,BASE,Name given to the template by the client: holds codes and words of the client (11 of 106 rows hold an OP code on one copy) [label=TEMPLATE_]
+admin_template,description,LABEL,NONE,BASE,Name given to the template by the client: holds codes and words of the client (11 of 106 rows hold an OP code on one copy) [label=TEMPLATE_]
+# --- BULK_SIGNATURE
+bulk_signature,signature_certificate,NULL_OUT,NONE,BASE,Certificate and signature of a bulk: they name the signer and the issuer
+bulk_signature,signature_content,NULL_OUT,NONE,BASE,Certificate and signature of a bulk: they name the signer and the issuer
+bulk_signature,certificate_subject_dn,NULL_OUT,NONE,BASE,Certificate and signature of a bulk: they name the signer and the issuer
+bulk_signature,certificate_serial_number,NULL_OUT,NONE,BASE,Certificate and signature of a bulk: they name the signer and the issuer
+bulk_signature,certificate_issuer,NULL_OUT,NONE,BASE,Certificate and signature of a bulk: they name the signer and the issuer
+bulk_signature,signature_key,NULL_OUT,NONE,BASE,Certificate and signature of a bulk: they name the signer and the issuer
+bulk_signature,certificate_expires_date,KEEP,DATE,BASE,A date stored as text
+bulk_signature,certificate_issued_date,KEEP,DATE,BASE,A date stored as text
+# --- INVOICE
+invoice,invoice_ref,LABEL,NONE,BASE,Invoice number and text [label=INV_]
+invoice,invoice_description,LABEL,NONE,BASE,Invoice number and text [label=INV_]
+invoice,ged_link,NULL_OUT,NONE,BASE,Link to a document in the client document system
+invoice,currency,KEEP,TECHNICAL,BASE,Currency
+# --- PAYMENT_ARCHIVE
+payment_archive,entity_code,CODE,PARTY,BASE,
+payment_archive,beneficiary_code,CODE,PARTY,BASE,
+payment_archive,portfolio_code,CODE,PARTY,BASE,
+payment_archive,entity_account_code,CODE,BANK_ACCOUNT,BASE,
+payment_archive,benef_account_code,CODE,BANK_ACCOUNT,BASE,
+payment_archive,benef_description,NULL_OUT,NONE,BASE,Name of the beneficiary or of an intermediary
+payment_archive,benef_address1,NULL_OUT,NONE,BASE,Address line
+payment_archive,benef_address2,NULL_OUT,NONE,BASE,Address line
+payment_archive,benef_address3,NULL_OUT,NONE,BASE,Address line
+payment_archive,benef_address4,NULL_OUT,NONE,BASE,Address line
+payment_archive,benef_address5,NULL_OUT,NONE,BASE,Address line
+payment_archive,benef_bank_address1,NULL_OUT,NONE,BASE,Address line
+payment_archive,benef_bank_address2,NULL_OUT,NONE,BASE,Address line
+payment_archive,benef_bank_address3,NULL_OUT,NONE,BASE,Address line
+payment_archive,benef_bank_address4,NULL_OUT,NONE,BASE,Address line
+payment_archive,benef_bank_address5,NULL_OUT,NONE,BASE,Address line
+payment_archive,benef_bank_description,NULL_OUT,NONE,BASE,Name of the beneficiary bank
+payment_archive,benef_account_description,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Beneficiary account as displayed: an account number
+payment_archive,benef_account_bban,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Account number (BBAN) of the beneficiary
+payment_archive,benef_account_iban,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] IBAN check digits (2 characters)
+payment_archive,benef_account_isocountry,KEEP,COUNTRY,BASE,Country: kept, as in OP (section 7B); a country names no bank once the bank and location are replaced
+payment_archive,payment_short_comment,NULL_OUT,NONE,BASE,Free text typed by the user
+payment_archive,payment_long_comment,NULL_OUT,NONE,BASE,Free text typed by the user
+payment_archive,user_id,KEEP,LOGIN,BASE,Login of an EPF user: kept (decision EPF-D2); system names such as OP, FILE and GXP appear too
+payment_archive,origin,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment_archive,post,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment_archive,payment_mode,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment_archive,flow_item,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment_archive,currency_1,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment_archive,payment_currency,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+payment_archive,warning,KEEP,TECHNICAL,BASE,Code or flag of the application. Short values can equal a client code by coincidence: they are not read as one
+# --- PAYMENT_MTXXX_INFO
+payment_mtxxx_info,t35b,REVIEW,NONE,BASE,Fields of an MT5xx securities message (parties, safekeeping accounts): no row on any measured copy; decide with the first copy that has data
+payment_mtxxx_info,t95p_reag,REVIEW,NONE,BASE,Fields of an MT5xx securities message (parties, safekeeping accounts): no row on any measured copy; decide with the first copy that has data
+payment_mtxxx_info,t95p_setprty_buyer,REVIEW,NONE,BASE,Fields of an MT5xx securities message (parties, safekeeping accounts): no row on any measured copy; decide with the first copy that has data
+payment_mtxxx_info,t95r_reag,REVIEW,NONE,BASE,Fields of an MT5xx securities message (parties, safekeeping accounts): no row on any measured copy; decide with the first copy that has data
+payment_mtxxx_info,t97a_fiac_safe,REVIEW,NONE,BASE,Fields of an MT5xx securities message (parties, safekeeping accounts): no row on any measured copy; decide with the first copy that has data
+payment_mtxxx_info,t97a_setprty_safe,REVIEW,NONE,BASE,Fields of an MT5xx securities message (parties, safekeeping accounts): no row on any measured copy; decide with the first copy that has data
+payment_mtxxx_info,t98_sett,REVIEW,NONE,BASE,Fields of an MT5xx securities message (parties, safekeeping accounts): no row on any measured copy; decide with the first copy that has data
+
+# ============================================================================
+# GROUP B - KEY/VALUE TABLES
+# ============================================================================
+# --- PAYMENT_ADDITIONAL_INFO
+payment_additional_info,key,KEEP,TECHNICAL,BASE,Name of the field of the protocol (a field name, never a value)
+payment_additional_info,format,KEEP,TECHNICAL,BASE,Format or type of the message: a few distinct values
+payment_additional_info,value,KEEP,TECHNICAL,BASE,[only-if: key in (codeEnregistrementA_06LCR, codeOperationB1_06LCR, numerotationEnregistrementB2_06LCR, acceptationD21_06LCR, zoneReserveeD22_06LCR)] Record code of the French LCR bill-of-exchange layout
+payment_additional_info,value,KEEP,DATE,BASE,[only-if: key in (dateEcheanceF1_06LCR, dateCreationF21_06LCR)] A date of the LCR layout
+payment_additional_info,value,KEEP,AMOUNT,BASE,[only-if: key in (montantE1_06LCR)] An amount of the LCR layout
+payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (codeGuichetDomiciliataireD4_06LCR, codeEtablissementDomiciliataireD3_06LCR, numeroCompteDuTireD5_06LCR)] [switch: PAYMENT_BANK_DETAILS] Bank, branch and account number of the RIB: the same family as OP tiers_rib_*
+payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (nomDuTireC2_06LCR, domiciliationBancaireDuTireD1_06LCR)] Name or bank of the drawer or drawee. Some values equal an OP party code: they are emptied with the rest
+payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (referenceTireurG_06LCR, referenceTireC12_06LCR)] Issuer number, SIREN and references of the drawer: identify the client
+payment_additional_info,value,TRANSLATE,BULK_EXT,BASE,[only-if: key in (AFB320_BULK_EXTERNAL_ID)] Id of the bulk: the same value is BULK_PAYMENT.EXTERNAL_ID
+payment_additional_info,value,TRANSLATE,MSG_ID,BASE,[only-if: key in (MsgId)] Message id of a payment file: the same value is on the bulk and on its payments
+payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (CdtTrfTxInfUltmtCdtrNm, InstrForDbtrAgt, RgltryDtlsInf)] Name, address or instruction of a party
+payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (CdtTrfTxInfCdtrOtherId_1, CdtTrfTxInfCdtrTaxIdNb, CREDITOR_CNPJ, BELETO_NM, GEDLINK)] Tax or company number, boleto number or document link
+payment_additional_info,value,KEEP,COUNTRY,BASE,[only-if: key in (CtryOfRes)] Country, kept as in OP
+payment_additional_info,value,KEEP,TECHNICAL,BASE,[only-if: key in (isCdtTrfCdtrPstlAdr, CdtTrfTxInfPurpCd, CdtTrfTxInfCdtrOtherSchmeNm_1, RgltryDtlsCd, Cd, Insert form EPF)] Code of the ISO 20022 message
+# --- CONFIRMATION_EXCHANGE_INFO
+confirmation_exchange_info,key,KEEP,TECHNICAL,BASE,Name of the field of the protocol (a field name, never a value)
+confirmation_exchange_info,type,KEEP,TECHNICAL,BASE,Format or type of the message: a few distinct values
+confirmation_exchange_info,value,CODE,BIC,BASE,[only-if: key in (BIC, 82A, 87A)] A BIC
+confirmation_exchange_info,value,CODE,BIC,BASE,[only-if: key in (53A, 56A, 57A, 58A)] [layout: SWIFT-A] Option A of a SWIFT field: an optional /account line, then a BIC
+confirmation_exchange_info,value,CODE,BIC,BASE,[only-if: key in (22C)] [layout: 22C] Common reference: two BIC parts and a rate; the two banks are replaced like any BIC
+confirmation_exchange_info,value,NULL_OUT,NONE,BASE,[only-if: key in (83J, 57J, 58J, 53J, 87J, 91J, 57D, 53D, 58D, 72, 77A, 77D, 29A, 88D)] Name, address or narrative of a party
+confirmation_exchange_info,value,KEEP,REFERENCE,BASE,[only-if: key in (20, 21, 21A, SWIFT_MUR, NUM_COUR, NUM_MSG, NUM_OP, 22N)] Reference made by the system or the bank (deal, message and operation numbers); no identity in it. OP keeps its deal numbers too
+confirmation_exchange_info,value,KEEP,DATE,BASE,[only-if: key in (30, 30T, 30U, 30V, 31E, 31G, 98D)] A date
+confirmation_exchange_info,value,KEEP,AMOUNT,BASE,[only-if: key in (32B, 32E, 33B, 34C, 34R, 36, 37K)] Currency, amount or rate: amounts are not changed (OP-AMT-01)
+confirmation_exchange_info,value,KEEP,TECHNICAL,BASE,[only-if: key in (15A, 15B, 15C, 15E, 22, 22A, 22L, 22M, 22P, 22R, 22V, 23, 24D, 26F, 39M, 77H, 94A, 14E, 14S, 17F, 17O, 17T)] Code, flag or type of a message: a few distinct values
+confirmation_exchange_info,value,KEEP,PUBLIC,BASE,[only-if: key in (35B)] Security identification (ISIN and name): public market data
+# --- BULK_PAYMENT_ADDITIONAL_INFO
+bulk_payment_additional_info,key,KEEP,TECHNICAL,BASE,Name of the field of the protocol (a field name, never a value)
+bulk_payment_additional_info,format,KEEP,TECHNICAL,BASE,Format or type of the message: a few distinct values
+bulk_payment_additional_info,value,CODE,BIC,BASE,[only-if: key in (BIC, 82A, 87A, 50C, GrpHdrInitPartyBeiOrBic, GrpHdrInitPtyBei)] A BIC
+bulk_payment_additional_info,value,CODE,BIC,BASE,[only-if: key in (52A, 56A, 57A)] [layout: SWIFT-A] Option A of a SWIFT field: an optional /account line, then a BIC
+bulk_payment_additional_info,value,CODE,BIC,BASE,[only-if: key in (22C)] [layout: 22C] Common reference: two BIC parts and a rate; the two banks are replaced like any BIC
+bulk_payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (83J, 57J, 57D, 50H, 50L, 59, 70, 77B)] Name, address or narrative of a party
+bulk_payment_additional_info,value,KEEP,REFERENCE,BASE,[only-if: key in (20, 21, 21R, SWIFT_MUR, NUM_COUR, NUM_MSG, NUM_OP)] Reference made by the system or the bank (deal, message and operation numbers); no identity in it. OP keeps its deal numbers too
+bulk_payment_additional_info,value,KEEP,DATE,BASE,[only-if: key in (30, 30T, 30V, 31E, 31G)] A date
+bulk_payment_additional_info,value,KEEP,AMOUNT,BASE,[only-if: key in (32B, 33B, 34P, 36, 37K)] Currency, amount or rate: amounts are not changed (OP-AMT-01)
+bulk_payment_additional_info,value,KEEP,TECHNICAL,BASE,[only-if: key in (15A, 15B, 15C, 22, 22A, 23, 23E, 26F, 28D, 71A, CURRENCY, EPFTIER, EPFTIERLAB)] Code, flag or type of a message: a few distinct values
+bulk_payment_additional_info,value,KEEP,LOGIN,BASE,[only-if: key in (25)] MT101 authorisation: the login of the user who approved
+bulk_payment_additional_info,value,KEEP,TECHNICAL,BASE,[only-if: key in (codeEnregistrementA_03LCR, codeEntreeD21_03LCR, codeMonnaieD23_03LCR, codeOperationB1_03LCR, numerotationEnregistrementB2_03LCR, codeEnregistrementA_08LCR, codeOperationB1_08LCR, numerotationEnregistrementB2_08LCR, zoneReserveeD22_08LCR, zoneReserveeG2_08LCR, zoneReserveeD5_08LCR, codeDailyD22_03LCR)] Record code of the French LCR bill-of-exchange layout
+bulk_payment_additional_info,value,KEEP,DATE,BASE,[only-if: key in (dateDeRemiseC2_03LCR, dateDeValeurF1_03LCR)] A date of the LCR layout
+bulk_payment_additional_info,value,KEEP,AMOUNT,BASE,[only-if: key in (montantTotalE1_08LCR)] An amount of the LCR layout
+bulk_payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (codeEtablissementBancaireCedantD3_03LCR, codeGuichetCedantD4_03LCR, numeroCompteCedantD5_03LCR)] [switch: PAYMENT_BANK_DETAILS] Bank, branch and account number of the RIB: the same family as OP tiers_rib_*
+bulk_payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (raisonSocialeCedantC3_03LCR, domiciliationBancaireCedantD1_03LCR)] Name or bank of the drawer or drawee. Some values equal an OP party code: they are emptied with the rest
+bulk_payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (numeroEmmetteurB3_03LCR, numeroSirenCedantF3_03LCR, referenceRemiseG_03LCR)] Issuer number, SIREN and references of the drawer: identify the client
+bulk_payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (AFB320_ID_CONTRACT_CLIENT)] Contract of the client (OP empties id_contrat_client too)
+bulk_payment_additional_info,value,KEEP,TECHNICAL,BASE,[only-if: key in (AFB320_INST_PRIORITE, AFB320_QUALIF_DATE)] Code of the AFB320 layout
+bulk_payment_additional_info,value,TRANSLATE,MSG_ID,BASE,[only-if: key in (MsgId)] Message id of a payment file: the same value is on the bulk and on its payments
+bulk_payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (PmtTpInfPmtInfId)] Payment information id typed by the client: contains spaces
+bulk_payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (GrpHdrInitPartyNm, GrpHdrInitPartyPstlAdr_1, GrpHdrInitPartyPstlAdr_2)] Name, address or instruction of a party
+bulk_payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (GrpHdrInitPartyOtherId_1, PmtInfDbtrOtherId_1)] Tax or company number, boleto number or document link
+bulk_payment_additional_info,value,CODE,PARTY,BASE,[only-if: key in (PmtInfUltmtDbtrNm)] [else: NULL_OUT] Ultimate debtor: in 99% of the rows the value is an OP party code; any other value is a name
+bulk_payment_additional_info,value,KEEP,COUNTRY,BASE,[only-if: key in (GrpHdrInitPartyAdrCtry, GrpHdrInitPartyctryOfRes)] Country, kept as in OP
+bulk_payment_additional_info,value,KEEP,TECHNICAL,BASE,[only-if: key in (PmtInfSvcLvl, PmtInfCtgyPurp, PmtInfInstrPrty, PmtInfCcy, isPmtInfDbtrPstlAdr, GrpHdrInitPartyOtherSchmeNm_1, GrpHdrInitPartyId)] Code of the ISO 20022 message
+# --- CONFIRMATION_EXCHANGE_DETAILS
+confirmation_exchange_details,key_sender,KEEP,TECHNICAL,BASE,Layout of the message (field names, rules)
+confirmation_exchange_details,key_reciver,KEEP,TECHNICAL,BASE,Layout of the message (field names, rules)
+confirmation_exchange_details,mandatory,KEEP,TECHNICAL,BASE,Layout of the message (field names, rules)
+confirmation_exchange_details,expression_sender,KEEP,TECHNICAL,BASE,Layout of the message (field names, rules)
+confirmation_exchange_details,expression_reciver,KEEP,TECHNICAL,BASE,Layout of the message (field names, rules)
+confirmation_exchange_details,weight,KEEP,TECHNICAL,BASE,Layout of the message (field names, rules)
+confirmation_exchange_details,description_sender,KEEP,STATIC,BASE,Label of the field: the same 32 to 64 texts for every row
+confirmation_exchange_details,description_reciver,KEEP,STATIC,BASE,Label of the field: the same 32 to 64 texts for every row
+confirmation_exchange_details,value_sender,CODE,BIC,BASE,[only-if: key_sender in (BIC, 82A, 87A)] A BIC
+confirmation_exchange_details,value_sender,CODE,BIC,BASE,[only-if: key_sender in (53A, 56A, 57A)] [layout: SWIFT-A] Option A of a SWIFT field: an optional /account line, then a BIC
+confirmation_exchange_details,value_sender,CODE,BIC,BASE,[only-if: key_sender in (22C)] [layout: 22C] Common reference: two BIC parts and a rate; the two banks are replaced like any BIC
+confirmation_exchange_details,value_sender,NULL_OUT,NONE,BASE,[only-if: key_sender in (83J, 57J, 58J, 53J, 87J, 57D, 53D, 58D, 72, 77A, 77D)] Name, address or narrative of a party
+confirmation_exchange_details,value_sender,KEEP,REFERENCE,BASE,[only-if: key_sender in (20, 21, 21A, SWIFT_MUR, NUM_COUR, NUM_MSG, NUM_OP, 22N)] Reference made by the system or the bank (deal, message and operation numbers); no identity in it. OP keeps its deal numbers too
+confirmation_exchange_details,value_sender,KEEP,DATE,BASE,[only-if: key_sender in (30T, 30U, 30V, 98D)] A date
+confirmation_exchange_details,value_sender,KEEP,AMOUNT,BASE,[only-if: key_sender in (32B, 32E, 33B, 36)] Currency, amount or rate: amounts are not changed (OP-AMT-01)
+confirmation_exchange_details,value_sender,KEEP,TECHNICAL,BASE,[only-if: key_sender in (15A, 15B, 15C, 15E, 22A, 22L, 22M, 22P, 22R, 22V, 24D, 77H, 94A, 14E, 14S, 17F, 17O)] Code, flag or type of a message: a few distinct values
+confirmation_exchange_details,value_sender,KEEP,PUBLIC,BASE,[only-if: key_sender in (35B)] Security identification (ISIN and name): public market data
+confirmation_exchange_details,value_reciver,CODE,BIC,BASE,[only-if: key_reciver in (BIC, 82A, 87A)] A BIC
+confirmation_exchange_details,value_reciver,CODE,BIC,BASE,[only-if: key_reciver in (53A, 56A, 57A)] [layout: SWIFT-A] Option A of a SWIFT field: an optional /account line, then a BIC
+confirmation_exchange_details,value_reciver,CODE,BIC,BASE,[only-if: key_reciver in (22C)] [layout: 22C] Common reference: two BIC parts and a rate; the two banks are replaced like any BIC
+confirmation_exchange_details,value_reciver,NULL_OUT,NONE,BASE,[only-if: key_reciver in (83J, 57J, 58J, 53J, 87J, 57D, 53D, 58D, 72, 77A, 77D)] Name, address or narrative of a party
+confirmation_exchange_details,value_reciver,KEEP,REFERENCE,BASE,[only-if: key_reciver in (20, 21, 21A, SWIFT_MUR, NUM_COUR, NUM_MSG, NUM_OP, 22N)] Reference made by the system or the bank (deal, message and operation numbers); no identity in it. OP keeps its deal numbers too
+confirmation_exchange_details,value_reciver,KEEP,DATE,BASE,[only-if: key_reciver in (30T, 30U, 30V, 98D)] A date
+confirmation_exchange_details,value_reciver,KEEP,AMOUNT,BASE,[only-if: key_reciver in (32B, 32E, 33B, 36)] Currency, amount or rate: amounts are not changed (OP-AMT-01)
+confirmation_exchange_details,value_reciver,KEEP,TECHNICAL,BASE,[only-if: key_reciver in (15A, 15B, 15C, 15E, 22A, 22L, 22M, 22P, 22R, 22V, 24D, 77H, 94A, 14E, 14S, 17F, 17O)] Code, flag or type of a message: a few distinct values
+confirmation_exchange_details,value_reciver,KEEP,PUBLIC,BASE,[only-if: key_reciver in (35B)] Security identification (ISIN and name): public market data
+# --- META_CONDITION
+meta_condition,value,CODE_IN_TEXT,PARTY,BASE,[only-if: meta_column in (ENTITY_CODE, BENEFICIARY_CODE)] [list: quoted] List of quoted party codes: each is replaced, the quotes stay
+meta_condition,value,CODE_IN_TEXT,BANK_ACCOUNT,BASE,[only-if: meta_column in (ENTITY_ACCOUNT_CODE, BENEF_ACCOUNT_CODE)] [list: quoted] List of quoted account codes
+meta_condition,value,KEEP,TECHNICAL,BASE,[only-if: meta_column in (PAYMENT_MODE, ORIGIN, POST, COUNTERVALUE_NOMINAL, NOMINAL_1)] Payment mode, origin, post or an amount threshold: thresholds keep the workflow rules working
+meta_condition,meta_column,KEEP,TECHNICAL,BASE,Column and kind of the condition (a one-letter target equals an OP code by coincidence)
+meta_condition,value_type,KEEP,TECHNICAL,BASE,Column and kind of the condition (a one-letter target equals an OP code by coincidence)
+meta_condition,meta_condition_target,KEEP,TECHNICAL,BASE,Column and kind of the condition (a one-letter target equals an OP code by coincidence)
+meta_condition,code,KEEP,CONFIG,BASE,Name of the condition: no row on either copy
+meta_condition,description,KEEP,CONFIG,BASE,Name of the condition: no row on either copy
+meta_condition,join_table,KEEP,TECHNICAL,BASE,Table and column names of a join condition
+meta_condition,join_column,KEEP,TECHNICAL,BASE,Table and column names of a join condition
+meta_condition,join_table_column,KEEP,TECHNICAL,BASE,Table and column names of a join condition
+meta_condition,join_val_column,KEEP,TECHNICAL,BASE,Table and column names of a join condition
+meta_condition,join_type,KEEP,TECHNICAL,BASE,Table and column names of a join condition
+meta_condition,join_table_alias,KEEP,TECHNICAL,BASE,Table and column names of a join condition
+meta_condition,join_val_column2,KEEP,TECHNICAL,BASE,Table and column names of a join condition
+meta_condition,join_val_value,REVIEW,NONE,BASE,Value a joined column is compared with: may hold codes (epf/03). No row on any measured copy; decide with the first copy that has data
+# --- INVOICE_ADDITIONAL_INFO
+invoice_additional_info,key,KEEP,TECHNICAL,BASE,Name of the field of the protocol (a field name, never a value)
+invoice_additional_info,format,KEEP,TECHNICAL,BASE,Format or type of the message: a few distinct values
+invoice_additional_info,value,REVIEW,NONE,BASE,Key/value table without a row on any measured copy: every key is a finding until classified
+
+# ============================================================================
+# GROUP C - IMPORTS, FILES AND TRANSMISSION
+# ============================================================================
+# --- DIRECTORY_DISPATCHING
+directory_dispatching,dispatching_directory,NULL_OUT,NONE,BASE,Directory on a file server: infrastructure of the client (OP empties file paths too)
+directory_dispatching,breakdown_content,NULL_OUT,NONE,BASE,Content of a breakdown file
+# --- TRANSMISSION_EXECUTION_AUDIT
+transmission_execution_audit,file_name,TRANSLATE,TX_FILE,BASE,Name of a transmitted file: also in CONFIRMATION_EXCHANGE_AUDIT
+transmission_execution_audit,message,NULL_OUT,NONE,BASE,The message itself
+transmission_execution_audit,transmission_type,KEEP,TECHNICAL,BASE,Code or flag of the application
+transmission_execution_audit,direction,KEEP,TECHNICAL,BASE,Code or flag of the application
+# --- FILE_DISPATCHING
+file_dispatching,bank,CODE,PARTY,BASE,The bank the file goes to: every value is an OP party
+file_dispatching,bank_account,CODE,BANK_ACCOUNT,BASE,The account the file is for: every value is an OP account
+file_dispatching,file_name,TRANSLATE,TX_FILE,BASE,Name of a file sent or received: also in TRANSMISSION_EXECUTION_AUDIT and CONFIRMATION_EXCHANGE_AUDIT
+file_dispatching,file_content,NULL_OUT,NONE,BASE,The file itself
+file_dispatching,file_type,KEEP,TECHNICAL,BASE,Type of file and currency: a few distinct values
+file_dispatching,currency,KEEP,TECHNICAL,BASE,Type of file and currency: a few distinct values
+# --- TRANSMISSION_EXECUTION
+transmission_execution,bulk_payment_ids,KEEP,TECHNICAL,BASE,List of technical ids
+# --- IMPORT_AUDIT
+import_audit,bulk_external_payment_id,TRANSLATE,BULK_EXT,BASE,Id of the bulk: the same value is BULK_PAYMENT.EXTERNAL_ID
+import_audit,file_name,TRANSLATE,IMPORT_FILE,BASE,Name of an imported file: the same file is in FILE_INTEGRATION and IMPORT_AUDIT_MESSAGES
+import_audit,message,NULL_OUT,NONE,BASE,Error text: it quotes values of the file
+import_audit,origin,KEEP,TECHNICAL,BASE,Origin and format of an import: 13 and 2 distinct values
+import_audit,format,KEEP,TECHNICAL,BASE,Origin and format of an import: 13 and 2 distinct values
+# --- IMPORT_AUDIT_MESSAGES
+import_audit_messages,external_bulk_id,TRANSLATE,BULK_EXT,BASE,Id of a bulk: the same value is BULK_PAYMENT.EXTERNAL_ID
+import_audit_messages,external_payment_id,TRANSLATE,PAYMENT_REF,BASE,Id of a payment: the same value is PAYMENT.EXTERNAL_ID
+import_audit_messages,file_name,TRANSLATE,IMPORT_FILE,BASE,Name of an imported file: the same file is in IMPORT_AUDIT
+import_audit_messages,import_ref,NULL_OUT,NONE,BASE,Reference typed in the file: contains spaces, IBANs and codes
+import_audit_messages,message,NULL_OUT,NONE,BASE,Error text: it quotes values of the file
+import_audit_messages,origin,KEEP,TECHNICAL,BASE,Origin and format of the import
+import_audit_messages,format,KEEP,TECHNICAL,BASE,Origin and format of the import
+import_audit_messages,end_to_end_id,TRANSLATE,PAYMENT_REF,BASE,End-to-end id: the same value is PAYMENT.END_TO_END_ID
+import_audit_messages,external_msg_id,TRANSLATE,MSG_ID,BASE,Message id: the same value is on the bulk and its payments
+import_audit_messages,import_value,NULL_OUT,NONE,BASE,The value that was refused: an IBAN, a name, an amount
+import_audit_messages,iban,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] IBAN of the refused line
+# --- CONFIRMATION_EXCHANGE_AUDIT
+confirmation_exchange_audit,file_name,TRANSLATE,TX_FILE,BASE,Name of a message file: also in TRANSMISSION_EXECUTION_AUDIT
+confirmation_exchange_audit,message,NULL_OUT,NONE,BASE,The message itself
+confirmation_exchange_audit,bankbic,CODE,BIC,BASE,BIC of the bank
+confirmation_exchange_audit,long_comment,NULL_OUT,NONE,BASE,Free text typed by the user
+confirmation_exchange_audit,direction,KEEP,TECHNICAL,BASE,Code or flag of the application
+confirmation_exchange_audit,type,KEEP,TECHNICAL,BASE,Code or flag of the application
+confirmation_exchange_audit,nature,KEEP,TECHNICAL,BASE,Code or flag of the application
+confirmation_exchange_audit,target_match,KEEP,TECHNICAL,BASE,Code or flag of the application
+confirmation_exchange_audit,target_mismatch,KEEP,TECHNICAL,BASE,Code or flag of the application
+# --- NOTIFICATION_EXECUTION
+notification_execution,bulk_payment_external_id,TRANSLATE,BULK_EXT,BASE,Id of a bulk: the same value is BULK_PAYMENT.EXTERNAL_ID
+notification_execution,payment_external_id,TRANSLATE,PAYMENT_REF,BASE,Id of a payment
+# --- FILE_INTEGRATION
+file_integration,file_name,TRANSLATE,IMPORT_FILE,BASE,Name of an imported file: the same file is in IMPORT_AUDIT
+file_integration,file_content,NULL_OUT,NONE,BASE,The file itself: names, accounts and amounts (the legacy empties both too)
+file_integration,content_to_sign,NULL_OUT,NONE,BASE,The file itself: names, accounts and amounts (the legacy empties both too)
+file_integration,fromat_file,KEEP,STATIC,BASE,Format code: 85 to 94% of the rows hold a TRANSMISSION_FORMAT code; the others are variants of letters, digits and dots
+file_integration,hashcode,HASH,DATA,BASE,Row hash of the integration record
+# --- IMPORT_AUDIT_ERROR
+import_audit_error,external_bulk_id,TRANSLATE,BULK_EXT,BASE,Id of a bulk: the same value is BULK_PAYMENT.EXTERNAL_ID
+import_audit_error,external_payment_id,TRANSLATE,PAYMENT_REF,BASE,Id of a payment: the same value is PAYMENT.EXTERNAL_ID
+import_audit_error,file_name,TRANSLATE,IMPORT_FILE,BASE,Name of an imported file: the same file is in IMPORT_AUDIT
+import_audit_error,import_ref,NULL_OUT,NONE,BASE,Reference typed in the file: contains spaces, IBANs and codes
+import_audit_error,message,NULL_OUT,NONE,BASE,Error text: it quotes values of the file
+import_audit_error,origin,KEEP,TECHNICAL,BASE,Origin and format of the import
+import_audit_error,format,KEEP,TECHNICAL,BASE,Origin and format of the import
+# --- TRANSMISSION_EXCEPTION
+transmission_exception,error_text,NULL_OUT,NONE,BASE,Error text with the data of the message
+transmission_exception,error_code,KEEP,STATIC,BASE,Error code, action and owner: 3 to 21 distinct values
+transmission_exception,error_action,KEEP,STATIC,BASE,Error code, action and owner: 3 to 21 distinct values
+transmission_exception,error_owner,KEEP,STATIC,BASE,Error code, action and owner: 3 to 21 distinct values
+# --- ATTACHMENT
+attachment,attachment_name,NULL_OUT,NONE,BASE,Name of an attached file
+attachment,attachment_content,NULL_OUT,NONE,BASE,The attached file
+attachment,attachment_content_type,KEEP,TECHNICAL,BASE,Media type
+# --- BULKPAYMENT_EXCEPTION
+bulkpayment_exception,error_code,KEEP,TECHNICAL,BASE,Error code
+# --- NOTIFICATION_ATTACHMENT
+notification_attachment,code,KEEP,CONFIG,BASE,Template of an attachment: configuration of the product
+notification_attachment,description,KEEP,CONFIG,BASE,Template of an attachment: configuration of the product
+notification_attachment,attachment_template,KEEP,CONFIG,BASE,Template of an attachment: configuration of the product
+notification_attachment,attachment_type,KEEP,CONFIG,BASE,Template of an attachment: configuration of the product
+# --- REST_API_CLIENT_MESSAGE
+rest_api_client_message,external_bulk_id,TRANSLATE,BULK_EXT,BASE,Id of a bulk
+rest_api_client_message,file_name,TRANSLATE,IMPORT_FILE,BASE,Name of a file
+rest_api_client_message,sender_bic,CODE,BIC,BASE,BIC of the sender
+rest_api_client_message,message_description,NULL_OUT,NONE,BASE,Text of the message and of its error
+rest_api_client_message,processing_error_message,NULL_OUT,NONE,BASE,Text of the message and of its error
+rest_api_client_message,file_orign,KEEP,TECHNICAL,BASE,Origin, status and code
+rest_api_client_message,message_status,KEEP,TECHNICAL,BASE,Origin, status and code
+rest_api_client_message,message_code,KEEP,TECHNICAL,BASE,Origin, status and code
+# --- TRANSMISSION_LOG
+transmission_log,tr_log,NULL_OUT,NONE,BASE,Log text of a transmission
+transmission_log,trigger_name,KEEP,TECHNICAL,BASE,Name of a trigger, status code
+transmission_log,payment_status_code,KEEP,TECHNICAL,BASE,Name of a trigger, status code
+
+# ============================================================================
+# GROUP D - AUDIT, LOGS AND HISTORY
+# ============================================================================
+# --- PAYMENT_AUDIT
+payment_audit,user_id,KEEP,LOGIN,BASE,Login of an EPF user (or a system name): kept, decision EPF-D2
+payment_audit,audit_comment,NULL_OUT,NONE,BASE,Comment typed by the user (OP empties its change history too)
+payment_audit,warning,KEEP,TECHNICAL,BASE,Flag
+# --- WEB_LOG
+web_log,objlog,KEEP,TECHNICAL,BASE,Procedure that wrote the line: 15 distinct values (OP keeps objlog too)
+web_log,userlog,KEEP,LOGIN,BASE,Login of the user or of the system
+web_log,errmess,KEEP,STATIC,BASE,Message: 17 distinct values in 1.3 and 3.1 million rows, so no value of the data in it
+web_log,machine,NULL_OUT,NONE,BASE,Name of the machine (OP empties histo_sql.id_host too)
+# --- AUDIT_TRAIL
+audit_trail,audit_comment,NULL_OUT,NONE,BASE,Comment typed by the user
+audit_trail,remote_address,NULL_OUT,NONE,BASE,IP address of the user
+audit_trail,audit_table,KEEP,TECHNICAL,BASE,Name of the table audited
+audit_trail,session_id,KEEP,RANDOM,BASE,Random session id: no identity in it
+audit_trail,hashcode,HASH,DATA,BASE,Row hash, recomputed by epf_utils.GetDataHashCode
+# --- AUDIT_ARCHIVE
+audit_archive,archive_xml_snapshot,NULL_OUT,NONE,BASE,XML snapshot of a deleted row: it holds the row as it was
+audit_archive,hashcode,HASH,DATA,BASE,Row hash, recomputed by epf_utils.GetDataHashCode
+# --- WEB_HISTO_PASSWORD
+web_histo_password,password,NULL_OUT,NONE,BASE,Hash of an old password: can be attacked offline. NOT NULL: the marker is written
+web_histo_password,usercode,NULL_OUT,NONE,BASE,Hex-encoded identifier: decodes to no EPF login on either copy. NOT NULL: the marker is written
+# --- OIDC_REQUEST_TOKEN
+oidc_request_token,token,NULL_OUT,NONE,BASE,Token of a single sign-on request: a secret. NOT NULL: the marker is written
+oidc_request_token,external_login,NULL_OUT,NONE,BASE,E-mail address of the person: NOT NULL, the marker is written
+oidc_request_token,action_code,KEEP,TECHNICAL,BASE,Code of the action
+# --- LOGGED_USER
+logged_user,user_id,KEEP,LOGIN,BASE,Login of a connected user
+logged_user,session_id,KEEP,TECHNICAL,BASE,Session id, locale, date format
+logged_user,locale,KEEP,TECHNICAL,BASE,Session id, locale, date format
+logged_user,dateformat,KEEP,TECHNICAL,BASE,Session id, locale, date format
+# --- PAYMENT_AUDIT_ARCHIVE
+payment_audit_archive,user_id,KEEP,LOGIN,BASE,Login of an EPF user
+payment_audit_archive,audit_comment,NULL_OUT,NONE,BASE,Comment typed by the user
+payment_audit_archive,warning,KEEP,TECHNICAL,BASE,Flag
+# --- SPEC_LOG
+spec_log,objlog,KEEP,TECHNICAL,BASE,Temporary table: its rows live in a session and are never stored
+spec_log,userlog,KEEP,TECHNICAL,BASE,Temporary table: its rows live in a session and are never stored
+spec_log,errmess,NULL_OUT,NONE,BASE,Temporary table: nothing is stored, rule kept for a version that stores it
+spec_log,machine,NULL_OUT,NONE,BASE,Temporary table: nothing is stored, rule kept for a version that stores it
+# --- TEMP
+temp,log,NULL_OUT,NONE,BASE,Scratch table of the application
+temp,temp,NULL_OUT,NONE,BASE,Scratch table of the application
+temp,smalllog,NULL_OUT,NONE,BASE,Scratch table of the application
+temp,machine,NULL_OUT,NONE,BASE,Scratch table of the application
+temp,userlog,KEEP,LOGIN,BASE,Login
+
+# ============================================================================
+# GROUP E - USERS, PERIMETERS AND WORKFLOW
+# ============================================================================
+# --- WORKFLOW_EXECUTION
+# --- APPROBATION_EXECUTION
+# --- WORKFLOW_EXECUTION_OPT
+# --- APPROBATION_EXECUTION_OPT
+# --- SECURED_DATA
+secured_data,nom_table,KEEP,TECHNICAL,BASE,Name of the OP table or view the perimeter protects
+secured_data,user_code,KEEP,LOGIN,BASE,Login the perimeter is granted to
+secured_data,code,CODE,PARTY,BASE,[only-if: nom_table in (op.epf_entity)] Perimeter of parties: a copy of OP SECU_TABLE.CODE for this view. 66 of its 391 rows are also an account code: the typed domain decides
+secured_data,code,CODE,BANK_ACCOUNT,BASE,[only-if: nom_table in (op.epf_entity_acc_sec)] Perimeter of accounts
+secured_data,code,KEEP,TECHNICAL,BASE,[only-if: nom_table in (op.epf_financialitem, op.epf_payment_mode)] Flow items and payment modes: no OP identity
+# --- ADMIN_PROFILE_USER
+# --- APPROBATION_GROUP_USERS
+approbation_group_users,user_id,KEEP,LOGIN,BASE,Login of a member
+# --- ADMIN_USER
+admin_user,code,KEEP,LOGIN,BASE,The login: kept so that testers can sign in (decision EPF-D2; OP keeps its logins too)
+admin_user,ldap_login,KEEP,LOGIN,BASE,The login: kept so that testers can sign in (decision EPF-D2; OP keeps its logins too)
+admin_user,description,DESCRIPTION,USER,BASE,Display name of the person: becomes the login
+admin_user,first_name,SELF_CODE,USER,BASE,Name of the person: becomes the login (NOT NULL). The legacy used FirstName_n and LastName_n
+admin_user,last_name,SELF_CODE,USER,BASE,Name of the person: becomes the login (NOT NULL). The legacy used FirstName_n and LastName_n
+admin_user,password,RESET,PASSWORD,BASE,Reset to the password 'EPF' with epf_utils.BCRYPT_ENCRYPT, as legacy phase H does
+admin_user,email,NULL_OUT,NONE,BASE,Contact data of a person (OP empties its contacts too). The single sign-on address is not needed once the identity provider is inert
+admin_user,external_login,NULL_OUT,NONE,BASE,Contact data of a person (OP empties its contacts too). The single sign-on address is not needed once the identity provider is inert
+admin_user,phone,NULL_OUT,NONE,BASE,Contact data of a person (OP empties its contacts too). The single sign-on address is not needed once the identity provider is inert
+admin_user,fax,NULL_OUT,NONE,BASE,Contact data of a person (OP empties its contacts too). The single sign-on address is not needed once the identity provider is inert
+admin_user,addr_line1,NULL_OUT,NONE,BASE,Contact data of a person (OP empties its contacts too). The single sign-on address is not needed once the identity provider is inert
+admin_user,addr_line2,NULL_OUT,NONE,BASE,Contact data of a person (OP empties its contacts too). The single sign-on address is not needed once the identity provider is inert
+admin_user,addr_line3,NULL_OUT,NONE,BASE,Contact data of a person (OP empties its contacts too). The single sign-on address is not needed once the identity provider is inert
+admin_user,post_code,NULL_OUT,NONE,BASE,Contact data of a person (OP empties its contacts too). The single sign-on address is not needed once the identity provider is inert
+admin_user,country,KEEP,COUNTRY,BASE,Country, locale
+admin_user,locale,KEEP,COUNTRY,BASE,Country, locale
+admin_user,user_creation,KEEP,LOGIN,BASE,Login of the user who created or changed the row
+admin_user,user_last_modif,KEEP,LOGIN,BASE,Login of the user who created or changed the row
+admin_user,hashcode,HASH,DATA,BASE,Row hash, recomputed by epf_utils.GetDataHashCode: checked at every login
+# --- WORKFLOW_TRANSITION
+workflow_transition,code,KEEP,CONFIG,BASE,Transition of the product
+workflow_transition,description,KEEP,CONFIG,BASE,Transition of the product
+# --- ADMIN_PERIMETER
+admin_perimeter,code,KEEP,CONFIG,BASE,Name of the perimeter: kept because it must equal OP SECU_TABLE.GROUPE, which OP keeps
+admin_perimeter,description,NULL_OUT,NONE,BASE,Description of the perimeter: 191 of 226 rows on one copy hold an OP code as a word
+admin_perimeter,user_creation,KEEP,LOGIN,BASE,Login
+admin_perimeter,user_last_modif,KEEP,LOGIN,BASE,Login
+admin_perimeter,hashcode,HASH,DATA,BASE,Row hash
+# --- WORKFLOW_STEP
+workflow_step,code,KEEP,CONFIG,BASE,Step of the product: no OP code in it on either copy
+workflow_step,description,KEEP,CONFIG,BASE,Step of the product: no OP code in it on either copy
+# --- ADMIN_PROFILE_MENU
+# --- APPROBATION_RULES
+# --- APPROBATION_GROUP_STEPS
+# --- NOTIFICATION_LIST_USER
+# --- APPROBATION_GROUP
+approbation_group,code,KEEP,CONFIG,BASE,Name of the group
+approbation_group,description,NULL_OUT,NONE,BASE,Description of the group: 39 of 65 rows on one copy hold an OP code as a word
+approbation_group,user_creation,KEEP,LOGIN,BASE,Login
+approbation_group,user_last_modif,KEEP,LOGIN,BASE,Login
+approbation_group,hashcode,HASH,DATA,BASE,Row hash
+# --- NOTIFICATION_RULES
+notification_rules,code,KEEP,CONFIG,BASE,Name of the rule
+notification_rules,description,NULL_OUT,NONE,BASE,Description of the rule: 21 of 39 rows on one copy hold an OP code as a word
+notification_rules,condition,CODE_IN_TEXT,PARTY_ACCOUNT,BASE,Condition of the rule: an expression that quotes codes (31 of 31 rows on one copy). Each code is replaced; the rest of the expression stays
+notification_rules,user_creation,KEEP,LOGIN,BASE,Login
+notification_rules,user_last_modif,KEEP,LOGIN,BASE,Login
+notification_rules,hashcode,HASH,DATA,BASE,Row hash
+# --- NOTIFICATION_LIST
+notification_list,code,KEEP,CONFIG,BASE,Name of the list
+notification_list,description,NULL_OUT,NONE,BASE,Description of the list: 21 of 38 rows on one copy hold an OP code as a word
+notification_list,user_creation,KEEP,LOGIN,BASE,Login
+notification_list,user_last_modif,KEEP,LOGIN,BASE,Login
+notification_list,hashcode,HASH,DATA,BASE,Row hash
+# --- META_RULE
+meta_rule,code,KEEP,CONFIG,BASE,Workflow of the product: no OP code in it on either copy. Words of the client cannot be told from data
+meta_rule,description,KEEP,CONFIG,BASE,Workflow of the product: no OP code in it on either copy. Words of the client cannot be told from data
+# --- WORKFLOW
+workflow,code,KEEP,CONFIG,BASE,Workflow of the product: no OP code in it on either copy. Words of the client cannot be told from data
+workflow,description,KEEP,CONFIG,BASE,Workflow of the product: no OP code in it on either copy. Words of the client cannot be told from data
+workflow,flag_automatic_transmission,KEEP,TECHNICAL,BASE,Flag or time of the workflow
+workflow,flag_immediate_transmission,KEEP,TECHNICAL,BASE,Flag or time of the workflow
+workflow,flag_retro_value_date,KEEP,TECHNICAL,BASE,Flag or time of the workflow
+workflow,flag_futur_value_date,KEEP,TECHNICAL,BASE,Flag or time of the workflow
+workflow,transmission_hour_min,KEEP,TECHNICAL,BASE,Flag or time of the workflow
+# --- ADMIN_PROFILE
+admin_profile,code,KEEP,CONFIG,BASE,Profile of the product: no OP code in it on either copy. Words of the client cannot be told from data
+admin_profile,description,KEEP,CONFIG,BASE,Profile of the product: no OP code in it on either copy. Words of the client cannot be told from data
+admin_profile,user_creation,KEEP,LOGIN,BASE,Login
+admin_profile,user_last_modif,KEEP,LOGIN,BASE,Login
+admin_profile,hashcode,HASH,DATA,BASE,Row hash
+# --- ADMIN_USER_PERIMETER
+admin_user_perimeter,*,KEEP,TECHNICAL,BASE,Numeric ids only
+# --- APPROBATION_REQUESTED_GROUP
+# --- MANDATORY_SIGNERS
+mandatory_signers,user_code,KEEP,LOGIN,BASE,Login of a signer
+mandatory_signers,title,NULL_OUT,NONE,BASE,Title typed by the user
+mandatory_signers,approbation_status,KEEP,TECHNICAL,BASE,Status
+# --- NOTIFICATION_USER
+notification_user,user_id,KEEP,LOGIN,BASE,Login
+notification_user,notification_mail,NULL_OUT,NONE,BASE,E-mail address of the person
+notification_user,description,NULL_OUT,NONE,BASE,Name of the person
+# --- USER_SETTING
+user_setting,entity_code,CODE,PARTY,BASE,Default of a user
+user_setting,bank_code,CODE,PARTY,BASE,Default of a user
+user_setting,portfolio_code,CODE,PARTY,BASE,Default of a user
+user_setting,account_code,CODE,BANK_ACCOUNT,BASE,Default of a user
+user_setting,user_id,KEEP,LOGIN,BASE,Login
+user_setting,currency_code,KEEP,TECHNICAL,BASE,Currency
+# --- WORKFLOW_EXECUTION_BULK
+
+# ============================================================================
+# GROUP F - REFERENCE LISTS
+# ============================================================================
+# --- REF_BANK_ACCOUNT
+ref_bank_account,code,CODE,BANK_ACCOUNT,BASE,[else: NULL_OUT] Code of the account: 28% are OP account codes; the other values are emptied (unique key: no problem, NULL repeats)
+ref_bank_account,description,NULL_OUT,NONE,BASE,Name of the account (953 of 2,837 rows hold an OP code as a word)
+ref_bank_account,bban,SYNTHETIC,NONE,BASE,[synthetic: BENEF_ACCOUNT] Use the matching synthetic PAYMENT tuple where one exists; preserve NULL
+ref_bank_account,local_id,SYNTHETIC,NONE,BASE,Deterministic synthetic local account identifier; preserve NULL and lookup relationships
+ref_bank_account,key_iban,SYNTHETIC,NONE,BASE,[synthetic: BENEF_ACCOUNT] Recompute check digits from retained country and synthetic BBAN; preserve NULL
+ref_bank_account,currency,KEEP,TECHNICAL,BASE,Currency, type, country
+ref_bank_account,acc_type,KEEP,TECHNICAL,BASE,Currency, type, country
+ref_bank_account,iso_country_code,KEEP,TECHNICAL,BASE,Currency, type, country
+ref_bank_account,user_creation,KEEP,LOGIN,BASE,Login
+ref_bank_account,user_last_modif,KEEP,LOGIN,BASE,Login
+ref_bank_account,hashcode,HASH,DATA,BASE,Row hash
+# --- REF_REGROUP_BY_LABEL
+ref_regroup_by_label,table_name,KEEP,TECHNICAL,BASE,Name of the reference table
+ref_regroup_by_label,value,REVIEW,NONE,BASE,Value of the label: no row on any measured copy; decide with the first copy that has data
+ref_regroup_by_label,user_creation,KEEP,LOGIN,BASE,Login
+ref_regroup_by_label,user_last_modif,KEEP,LOGIN,BASE,Login
+# --- REF_TIERS
+ref_tiers,code,NULL_OUT,NONE,BASE,Code of the third party in the client system: NOT NULL and a unique key, so each row takes its own id; 19 of 2,499 values look like a BIC (the legacy leaves it)
+ref_tiers,description,NULL_OUT,NONE,BASE,Name and address of a third party
+ref_tiers,adresse1,NULL_OUT,NONE,BASE,Name and address of a third party
+ref_tiers,adresse2,NULL_OUT,NONE,BASE,Name and address of a third party
+ref_tiers,adresse3,NULL_OUT,NONE,BASE,Name and address of a third party
+ref_tiers,postal_code,NULL_OUT,NONE,BASE,Name and address of a third party
+ref_tiers,town,NULL_OUT,NONE,BASE,Name and address of a third party
+ref_tiers,ctrysubdvsn,NULL_OUT,NONE,BASE,Name and address of a third party
+ref_tiers,country,KEEP,COUNTRY,BASE,Country
+ref_tiers,iso_country_code,KEEP,COUNTRY,BASE,Country
+ref_tiers,bank_code,CODE,BIC_BANK,BASE,Bank part of a BIC
+ref_tiers,location_code,CODE,BIC_LOCATION,BASE,Location part of a BIC
+ref_tiers,branch_code,CODE,BIC_BRANCH,BASE,Branch part of a BIC
+ref_tiers,user_creation,KEEP,LOGIN,BASE,Login
+ref_tiers,user_last_modif,KEEP,LOGIN,BASE,Login
+ref_tiers,hashcode,HASH,DATA,BASE,Row hash
+# --- REF_BANK_BRANCHE
+ref_bank_branche,code,CODE,BIC,BASE,[layout: PARTS] [else: NULL_OUT] Code of the branch (NOT NULL, unique key): 448 of 556 rows on one copy are the bank, country, location and branch parts of the same row, so it is rebuilt from their replacements; the other 108 hold a name or a local clearing number and take the row's own id
+ref_bank_branche,bank_code,CODE,BIC_BANK,BASE,Bank part of a BIC (unique with the other parts)
+ref_bank_branche,location_code,CODE,BIC_LOCATION,BASE,Location part of a BIC
+ref_bank_branche,branche_code,CODE,BIC_BRANCH,BASE,Branch part of a BIC - XXX is kept
+ref_bank_branche,iso_country_code,KEEP,COUNTRY,BASE,Country
+ref_bank_branche,country,KEEP,COUNTRY,BASE,Country
+ref_bank_branche,description,NULL_OUT,NONE,BASE,Name and address of a bank
+ref_bank_branche,adresse1,NULL_OUT,NONE,BASE,Name and address of a bank
+ref_bank_branche,adresse2,NULL_OUT,NONE,BASE,Name and address of a bank
+ref_bank_branche,adresse3,NULL_OUT,NONE,BASE,Name and address of a bank
+ref_bank_branche,postal_code,NULL_OUT,NONE,BASE,Name and address of a bank
+ref_bank_branche,town,NULL_OUT,NONE,BASE,Name and address of a bank
+ref_bank_branche,ctrysubdvsn,NULL_OUT,NONE,BASE,Name and address of a bank
+ref_bank_branche,clear_code_bank_id,NULL_OUT,NONE,BASE,[switch: PAYMENT_BANK_DETAILS] Clearing identifier of the bank
+ref_bank_branche,clear_code_prefix,KEEP,PUBLIC,BASE,Type of clearing system: public standard
+ref_bank_branche,user_creation,KEEP,LOGIN,BASE,Login
+ref_bank_branche,user_last_modif,KEEP,LOGIN,BASE,Login
+ref_bank_branche,hashcode,HASH,DATA,BASE,Row hash
+# --- REF_LABEL
+ref_label,code,KEEP,CONFIG,BASE,Label of the product (4 rows)
+ref_label,description,KEEP,CONFIG,BASE,Label of the product (4 rows)
+ref_label,user_creation,KEEP,LOGIN,BASE,Login
+ref_label,user_last_modif,KEEP,LOGIN,BASE,Login
+ref_label,hashcode,HASH,DATA,BASE,Row hash
+
+# ============================================================================
+# GROUP G - CONFIGURATION AND INTEGRATIONS
+# ============================================================================
+# --- TRANSMISSION_CONTRACT_ATTV
+transmission_contract_attv,value,CODE,BIC,BASE,[only-if: transmission_contract_att_id in (1, 11)] [layout: DN] Responder and acknowledgement responder: a SwiftNet distinguished name (cn=...,o=bank,o=swift) that names a bank. The legacy covers attribute 1 only
+transmission_contract_attv,value,KEEP,TECHNICAL,BASE,[only-if: transmission_contract_att_id in (2, 3, 7, 8, 9, 10, 12, 13, 15, 5)] Service, request type, file info, signature and acknowledgement options: SwiftNet settings with no DN or address in them (checked: no value holds o= or @)
+transmission_contract_attv,value,REVIEW,NONE,BASE,[only-if: transmission_contract_att_id in (4, 6, 14, 16, 17, 18, 19, 20, 21, 22)] Attributes no contract uses on either copy (description, value, switched-off ones): decide with the first copy that has data
+# --- ADMIN_APP_PROPERTIES
+admin_app_properties,application,KEEP,TECHNICAL,BASE,WebApplication or SchedulerApplication; where the value was read
+admin_app_properties,source,KEEP,TECHNICAL,BASE,WebApplication or SchedulerApplication; where the value was read
+admin_app_properties,property,KEEP,TECHNICAL,BASE,Name of the property (a name, not a value)
+admin_app_properties,value,INERT,SECRET,BASE,[only-if: property like (%password%, %secret%, %key-store-password%, %keystorePassword%, jasypt.encryptor.password)] Password or secret of the application: the database, the mail server, the key stores, the single sign-on client
+admin_app_properties,value,INERT,USER,BASE,[only-if: property like (%datasource.username, spring.mail.username, %yui.user, %client-id)] Service account or client id
+admin_app_properties,value,INERT,URL,BASE,[only-if: property like (%.url, %connectionUrl, %issuer-uri, %well-known-fullpath, %postLogoutRedirectUri, %redirect-uri%, %allowed-origins)] Address of a service of the client
+admin_app_properties,value,INERT,HOST,BASE,[only-if: property like (spring.mail.host, server.address)] Host or address of the server
+admin_app_properties,value,INERT,MAIL,BASE,[only-if: property like (ktp.paymentfactory.notification.from)] Sender address of the notifications
+admin_app_properties,value,INERT,PATH,BASE,[only-if: property like (%directories.%.path, %backupPath, %.directoryPath, %breakDown%Dir%, %keystoreFullPath, server.ssl.key-store, ssb.directories%, %privateKeyFileFullPath)] Directory on a file server where files are read and written: the copy must not read the client directories or key files
+admin_app_properties,value,KEEP,CONFIG,BASE,[only-if: property not like (%password%, %secret%, %key-store-password%, %keystorePassword%, jasypt.encryptor.password, %datasource.username, spring.mail.username, %yui.user, %client-id, %.url, %connectionUrl, %issuer-uri, %well-known-fullpath, %postLogoutRedirectUri, %redirect-uri%, %allowed-origins, spring.mail.host, server.address, ktp.paymentfactory.notification.from, %directories.%.path, %backupPath, %.directoryPath, %breakDown%Dir%, %keystoreFullPath, server.ssl.key-store, ssb.directories%, %privateKeyFileFullPath)] Every other property (class names, timeouts, flags): kept. A value of one of them that looks like an address, a path or an e-mail is reported by the verifier
+# --- TRANSMISSION_CONTRACT
+transmission_contract,code,KEEP,CONFIG,BASE,Name of the contract
+transmission_contract,description,NULL_OUT,NONE,BASE,Description of the contract: 15 of 70 rows hold an OP code as a word on one copy
+transmission_contract,entity_code,CODE,PARTY,BASE,The entity of the contract
+transmission_contract,entity_bank_code,CODE,PARTY,BASE,The bank of the contract: every value is an OP party
+transmission_contract,entity_account_code,CODE,BANK_ACCOUNT,BASE,The account of the contract
+transmission_contract,currency,KEEP,TECHNICAL,BASE,Code or flag of the application
+transmission_contract,payment_mode,KEEP,TECHNICAL,BASE,Code or flag of the application
+transmission_contract,post,KEEP,TECHNICAL,BASE,Code or flag of the application
+transmission_contract,origin,KEEP,TECHNICAL,BASE,Code or flag of the application
+transmission_contract,nature,KEEP,TECHNICAL,BASE,Code or flag of the application
+transmission_contract,encoding,KEEP,TECHNICAL,BASE,Code or flag of the application
+transmission_contract,user_creation,KEEP,LOGIN,BASE,Login
+transmission_contract,user_last_modif,KEEP,LOGIN,BASE,Login
+transmission_contract,hashcode,HASH,DATA,BASE,Row hash
+# --- ADMIN_PARAMETER
+admin_parameter,value,INERT,SECRET,BASE,[only-if: key in (CONFIG_KEYS_SEALING_KEY_CODA, CONFIG_KEYS_SEALING_KEY_DOM, CONFIG_KEYS_SEALING_KEY_IBM, FTP_RECEIVER_PASSWORD, FTP_SENDER_PASSWORD, LAU_LEFT_KEY, LAU_RIGHT_KEY, LAU_FIN_LEFT_KEY, LAU_FIN_RIGHT_KEY)] Key or password of an integration (sealing keys, LAU keys, FTP password)
+admin_parameter,value,INERT,USER,BASE,[only-if: key in (FTP_RECEIVER_USER_NAME, FTP_SENDER_USER_NAME)] FTP account
+admin_parameter,value,INERT,HOST,BASE,[only-if: key in (FTP_RECEIVER_HOST, FTP_SENDER_HOST, MAIL_SERVER_HOST, APP_URL, SA_DEAMON)] Host of an integration
+admin_parameter,value,INERT,MAIL,BASE,[only-if: key in (ADMIN_NOTIF, EPF_MAIL)] Address of the administrator
+admin_parameter,key,KEEP,TECHNICAL,BASE,Name, type and description of the parameter (a name, not a value)
+admin_parameter,type,KEEP,TECHNICAL,BASE,Name, type and description of the parameter (a name, not a value)
+admin_parameter,description,KEEP,TECHNICAL,BASE,Name, type and description of the parameter (a name, not a value)
+admin_parameter,user_creation,KEEP,LOGIN,BASE,Login
+admin_parameter,user_last_modif,KEEP,LOGIN,BASE,Login
+admin_parameter,hashcode,HASH,DATA,BASE,Row hash: checked at start if the hash option is on
+admin_parameter,value,KEEP,CONFIG,BASE,[only-if: key not in (ADMIN_NOTIF, APP_URL, CONFIG_KEYS_SEALING_KEY_CODA, CONFIG_KEYS_SEALING_KEY_DOM, CONFIG_KEYS_SEALING_KEY_IBM, EPF_MAIL, FTP_RECEIVER_HOST, FTP_RECEIVER_PASSWORD, FTP_RECEIVER_USER_NAME, FTP_SENDER_HOST, FTP_SENDER_PASSWORD, FTP_SENDER_USER_NAME, LAU_FIN_LEFT_KEY, LAU_FIN_RIGHT_KEY, LAU_LEFT_KEY, LAU_RIGHT_KEY, MAIL_SERVER_HOST, SA_DEAMON)] Every other parameter: flags, ports, timeouts, versions. No OP code in them (the few matches are words such as a version number)
+# --- TRANSMISSION_BANK_PARAM
+transmission_bank_param,bank_code,CODE,PARTY,BASE,The bank: every value is an OP party
+transmission_bank_param,key,KEEP,TECHNICAL,BASE,Name of the parameter
+transmission_bank_param,value,CODE,BIC,BASE,[only-if: key in (DNValue)] [layout: DN] SwiftNet name of the bank. A DN (cn=...,o=bank,o=swift) has its BIC replaced; a value of another shape is replaced whole (the trace of 4 Dec found no DN under this key). Other keys: decide with the first copy that has them
+# --- TRANSMISSION_CONTRACT_ATT
+transmission_contract_att,code,KEEP,STATIC,BASE,Catalogue of the attributes of a contract: 22 rows shipped with the product
+transmission_contract_att,key,KEEP,STATIC,BASE,Catalogue of the attributes of a contract: 22 rows shipped with the product
+transmission_contract_att,description,KEEP,STATIC,BASE,Catalogue of the attributes of a contract: 22 rows shipped with the product
+# --- ADMIN_DIRECTORY
+admin_directory,ftp_directory_config,INERT,SECRET,BASE,FTP connection string: host, account and password
+admin_directory,directory_path,INERT,PATH,BASE,Directory on a file server
+admin_directory,backup_path,INERT,PATH,BASE,Directory on a file server
+admin_directory,code,KEEP,CONFIG,BASE,Name of the directory
+admin_directory,description,KEEP,CONFIG,BASE,Name of the directory
+admin_directory,directory_type,KEEP,TECHNICAL,BASE,Type and options of the directory
+admin_directory,file_content_delim,KEEP,TECHNICAL,BASE,Type and options of the directory
+admin_directory,ssb,KEEP,TECHNICAL,BASE,Type and options of the directory
+admin_directory,delete_after_process,KEEP,TECHNICAL,BASE,Type and options of the directory
+# --- ADMIN_DIRECTORY_TYPE
+admin_directory_type,code,KEEP,STATIC,BASE,Types of directory
+admin_directory_type,description,KEEP,STATIC,BASE,Types of directory
+# --- COMPTEUR_DATE
+compteur_date,code,KEEP,TECHNICAL,BASE,Name of a counter
+# --- GLOBDBMANAG_NBBULKSTATUS_TMP
+globdbmanag_nbbulkstatus_tmp,*,KEEP,TECHNICAL,BASE,Temporary table of the global monitoring view: status and nature codes, rows live in a session
+# --- GLOBDBMANAG_NBTRANSBULK_TMP
+globdbmanag_nbtransbulk_tmp,*,KEEP,TECHNICAL,BASE,Temporary table of the global monitoring view: status and nature codes, rows live in a session
+# --- GLOBDBMANAG_TRANSBULKSTATU_TMP
+globdbmanag_transbulkstatu_tmp,*,KEEP,TECHNICAL,BASE,Temporary table of the global monitoring view: status and nature codes, rows live in a session
+# --- GLOBDBMANAG_TRANSSTATU_TMP
+globdbmanag_transstatu_tmp,*,KEEP,TECHNICAL,BASE,Temporary table of the global monitoring view: status and nature codes, rows live in a session
+
+# ============================================================================
+# GROUP H - STATIC LOOKUPS
+# ============================================================================
+# --- REF_TIMEZONE
+ref_timezone,code,KEEP,STATIC,BASE,Time zones: a public list
+ref_timezone,description,KEEP,STATIC,BASE,Time zones: a public list
+ref_timezone,sign_zone,KEEP,STATIC,BASE,Time zones: a public list
+ref_timezone,offset,KEEP,STATIC,BASE,Time zones: a public list
+ref_timezone,user_creation,KEEP,LOGIN,BASE,Login (SYSTEM)
+ref_timezone,user_last_modif,KEEP,LOGIN,BASE,Login (SYSTEM)
+# --- ADMIN_SCREEN_COLUMN
+admin_screen_column,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- TR_PROTOCOL_FORMAT
+tr_protocol_format,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- REF_ECONOMIC_CODE
+ref_economic_code,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- ADMIN_MENU_ITEM
+admin_menu_item,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- AUDIT_EVENT
+audit_event,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- TRANSMISSION_FORMAT
+transmission_format,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- REF_CLEARING_CODE
+ref_clearing_code,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- REF_FIN_ERROR
+ref_fin_error,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- AUDIT_TRAIL_STATUS
+audit_trail_status,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- TRANSMISSION_STATUS
+transmission_status,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- PAYMENT_STATUS
+payment_status,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- WORKFLOW_EVENT
+workflow_event,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- META_OPERATOR
+meta_operator,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- ADMIN_SCREEN
+admin_screen,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- BANK_EXECUTION_STATUS
+bank_execution_status,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- REF_FILE_TYPE
+ref_file_type,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- REF_INSTRCUTION_TYPE
+ref_instrcution_type,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- CONFIRMATION_EXCHANGE_STATUS
+confirmation_exchange_status,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- REF_CLEARING_CODE_TRANSCO
+ref_clearing_code_transco,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- TRANSMISSION_PROTOCOL
+transmission_protocol,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- WORKFLOW_STEP_TYPE
+workflow_step_type,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- REF_FILE_ENCODING
+ref_file_encoding,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- BULK_KIND
+bulk_kind,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- NOTIFICATION_TEMPLATE
+notification_template,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- IMPORT_STATUS
+import_status,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- REF_SIGNATURE_TYPE
+ref_signature_type,code,KEEP,STATIC,BASE,Types of signature of the product
+ref_signature_type,description,KEEP,STATIC,BASE,Types of signature of the product
+ref_signature_type,user_creation,KEEP,LOGIN,BASE,Login (SYSTEM)
+ref_signature_type,user_last_modif,KEEP,LOGIN,BASE,Login (SYSTEM)
+ref_signature_type,hashcode,HASH,DATA,BASE,Row hash
+# --- ADMIN_TEMPLATE_STATUS
+admin_template_status,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- APPROBATION_GROUP_TYPE
+approbation_group_type,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- APPROBATION_TYPE
+approbation_type,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- AUDIT_STATUS
+audit_status,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- NOTIFICATION_TYPE
+notification_type,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- ADMIN_USER_TYPE
+admin_user_type,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- IMPORT_AUDIT_MESSAGES_TYPE
+import_audit_messages_type,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- LOCALISATION_TYPE
+localisation_type,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- REF_KEY_ALGORITHM
+ref_key_algorithm,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
