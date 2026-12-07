@@ -26,7 +26,8 @@ and report level with the Linux code. What is left is the user's run on a fresh 
   guide were changed, and `op/sql/run/tablespaces.sql` was added (section 3). A second
   exception, the same day ("Port, then push"): OP's Windows screen and report
   (`op/lib/anon_screen.ps1`) were brought level with what 5e6f010 gave the Linux code
-  (section 4).
+  (section 4). A third ("Yes, document them"): OP's template ini and user guide now document
+  the two bank-detail choices (section 4).
 - Never expose or log a password. In the container the SYS password is
   `printenv ORACLE_PASSWORD`, read inside the container only: never print it.
 - The user runs the launchers on the clones themselves (they have host root and sysdba). You
@@ -286,6 +287,26 @@ leaves the MASK keys out, and `--auto` needs them).
   checks pass, 0 fail. The suite does not reach the Windows switches table, the live note or
   the ready banner: those were checked on their own (`anon_screen.ps1` dot-sourced under
   `Set-StrictMode -Version 2.0`, its output stubbed), 16 checks pass.
+- **The two bank-detail choices, documented** (the user's "Yes, document them"). Since
+  5e6f010 they were described only in `22_epf_clone_runs.md`, and OP's template ini did not
+  have them, although `/auto` refuses to run without them. Now:
+  - `config/anonymization.template.ini`: `MASK_BANK_ACCOUNT_DETAILS=y` and
+    `MASK_TRANSACTION_BANK_DETAILS=y`, in a section of their own. It says which columns each
+    one covers (from `bank_group` in the engine), what `y` and `n` do, and that a run without
+    `/auto` always asks them, whatever the file says (by design, as EPF's "asked every time
+    at a terminal"), while `/auto` needs them in the file. Its NOTE no longer says that IBAN
+    fragments are always erased;
+  - `docs/OP_User_Guide.md`: both settings in the table, a paragraph on them (the CB_
+    translation they need included), the `/auto` requirement, the two questions in the
+    getting-ready sample, and INCOMPLETE when a choice is `n`.
+
+  Tested: `anon.ps1`'s `Read-ConfigFile` and `Get-Settings` on the template, taken from the
+  file by its AST, 8 checks pass. They cover the placeholder database refused, the database
+  filled in accepted with both choices y, and the old template refused for the missing choice.
+  The Linux wrapper with `--auto --dryrun`, on an ini made from the template with only the
+  database filled in, in the container: exit 0, both choices shown as "anonymize". EPF's
+  template already had its one choice. The tracked `config/anonymization.ini` is unchanged
+  (no MASK keys: the wrappers ask).
 - **Test inputs from this session:**
   - broken `epf_utils`: replace `GetDataHashCode` with one that returns `TO_CHAR(1 / 0)` for
     one table;
@@ -378,7 +399,8 @@ some parts done), the how-to `22_epf_clone_runs.md`, and the user's answers:
 Done in the third session: the user's first clone runs read (section 3), EPF's login made
 OP's, the tablespaces found by OP and EPF, OP's regression suite brought up to date with
 5e6f010, OP's Windows screen and report brought level with the Linux code (section 4), and
-all of it pushed.
+all of it pushed. Then the two bank-detail choices were documented in OP's template ini and
+user guide (section 4), committed on main.
 
 Left:
 

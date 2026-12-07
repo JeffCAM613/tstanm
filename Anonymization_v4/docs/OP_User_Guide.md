@@ -109,6 +109,8 @@ only - never on a command line, never written down. The file is fully commented.
 | `ANONYMIZE_<CATEGORY>` | `y` | Rename the codes of that category (`ENTITY`, `PORTFOLIO`, `COUNTERPARTY`, `UNCLASSIFIED_PARTY`, `BANK_ACCOUNT`) |
 | `ANONYMIZE_<CATEGORY>_DESCRIPTION` | `y` | Mask the labels of that category |
 | `ANONYMIZE_<CATEGORY>_ATTRIBUTES` | `y` | Mask its addresses and contact details |
+| `MASK_BANK_ACCOUNT_DETAILS` | asked, Enter = `y` | The bank details of the account master, in `compte_banque`: the BBAN/RIB and check-digit columns get synthetic values of the same shape, and `swift_tag25` is emptied. `n` keeps them for troubleshooting bank statements |
+| `MASK_TRANSACTION_BANK_DETAILS` | asked, Enter = `y` | The counterparty IBAN/RIB of transactions and imports (`histo_operation`, `import_operation`), and the account numbers of bank statements and payment files: emptied. `n` keeps them for troubleshooting |
 | `APPROVE_STRUCTURE_ONLY_ACCOUNTS` | `y` | A `w_compte_banque` structure node with no `compte_banque` row is a bank account. Set `n` only for a client where it is not |
 | `PARALLEL_DEGREE` | `4` | Parallelism for the large history tables; `1` disables it |
 | `CUSTOM_INVENTORY` | `inventory_op_custom.csv` | The site inventory file, in `config\` |
@@ -117,7 +119,16 @@ only - never on a command line, never written down. The file is fully commented.
 Leave every switch at `y` for a full anonymization. A switch at `n` leaves that client data in place,
 and the verification can then be no better than INCOMPLETE.
 
-**Without questions.** `/auto` asks nothing. Everything then comes from the file, and the
+**The two bank-detail choices** are asked at every run started without `/auto`, whatever the file
+says: the original bank details may be needed to troubleshoot bank statements, so each run decides
+again (Enter answers `y`). An `n` keeps that group as it is, and the verification then ends
+INCOMPLETE (exit code 4). The synthetic master details are derived from the account's CB_
+replacement: with `MASK_BANK_ACCOUNT_DETAILS=y` every account of `compte_banque` gets a CB_
+translation, even with the three `BANK_ACCOUNT` switches off. Its code is renamed only if
+`ANONYMIZE_BANK_ACCOUNT=y`.
+
+**Without questions.** `/auto` asks nothing. Both bank-detail choices must then be in the file,
+`y` or `n`: without them the run stops before it starts. Everything comes from the file, and the
 passwords from the environment:
 
 ```batch
@@ -167,6 +178,14 @@ OP, creates or updates `ANON_META`, installs the engine and loads the inventory.
    Sent to sqlplus on its input: never on a command line, never written down.
  > SYS password: ********
  > OP password: ********
+
+ -- Bank statement identifiers -------------------------------------------------
+   WARNING: Original BBAN, RIB, IBAN and SWIFT tag 25 values may be needed to troubleshoot bank statements.
+   N keeps sensitive originals for that group. Y anonymizes them in this copy. Press Enter for Y.
+   Account master: BBAN, RIB and IBAN check digits of the accounts, and SWIFT tag 25.
+   Transactions: counterparty IBAN/RIB of payments and imports, and the account numbers of bank statements and payment files.
+ > Replace account-master BBAN/RIB and check digits and clear SWIFT tag 25? [Y/n]:
+ > Clear counterparty IBAN/RIB in transactions, and account numbers in bank statements and payment files? [Y/n]:
    Database           OPDB: connected as SYS and as OP (Oracle 19.21)
    Metadata           ANON_META on tablespace DATA, like OP: up to date (0:01)
    Engine             version 0.5.0 (installed, 0:03)
@@ -324,7 +343,7 @@ at its end - also when it fails or is stopped.
 | **PASS** | 0 | Every protection on, no original value found, nothing left for review |
 | **FAIL** | 2 | An original value is still where it should have been replaced. Do not hand over the copy |
 | **REVIEW REQUIRED** | 3 | Values were left as they are on purpose, because their role is not settled. Decide on them (`report.html`, "Left for review") |
-| **INCOMPLETE** | 4 | Nothing exposed where protection was on, but a switch was off |
+| **INCOMPLETE** | 4 | Nothing exposed where protection was on, but a switch was off, or a bank-detail choice was `n` |
 
 Every run ends with its exit code in words, for example `Exit code 0: done, verified: PASS.`
 
