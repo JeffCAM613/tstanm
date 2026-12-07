@@ -15,7 +15,9 @@ and its password, never `/ as sysdba`), and made OP and EPF find their tablespac
 It also brought OP's regression suite up to date with commit 5e6f010, and OP's Windows screen
 and report level with the Linux code. A fourth session (2026-12-08) read the user's runs on
 three fresh clones: two looked hung but were working, and EPF now builds the index the bulk
-hashes need (section 3). What is left is in section 5.
+hashes need (section 3). It then added EPF's Windows launcher (`epf/run_epf_anonymization.bat`
+and `epf/lib/epf.ps1`), tested against the Linux one in the container, and fixed OP's Windows
+wrapper, which ended every run at its inventory step (section 3). What is left is in section 5.
 
 ## 1. Ground rules from the user (still in force)
 
@@ -281,6 +283,31 @@ host, from `v$session`, `v$sql` and the step log. Here the clones are 1, 2 and 3
   indexes, not a hang. Setting OP's indexes aside during the update was discussed with the
   user on 2026-12-07 and left for a measured need. This is the first measure.
 
+**EPF on Windows (fourth session, 2026-12-08; the user's "for epf, add the bat wrapper
+script").**
+
+- **The files:** `epf/run_epf_anonymization.bat` (CRLF, as OP's: PowerShell 5.1 with
+  `-ExecutionPolicy Bypass -File lib\epf.ps1 %*`) and `epf/lib/epf.ps1`, the twin of `epf.sh`
+  forked from OP's `anon.ps1`, with `epf_screen.ps1` and `epf_html.ps1`. The same options as
+  Linux, written `/x`, `-x` or `--x`: `/sid`, `/bank y|n`, `/no-tune`, `/cleanup`, and the same
+  messages for the gone options. Login as SYS with its password, the CDB root refused, the
+  tablespaces found, the engine installed in a session of its own, the same steps (CHECK,
+  COUNT or TUNE, APPLY, VERIFY), the session-lost handling with `recover.sql`, Ctrl+C read as a
+  key while sessions work.
+- **Tested in the container** with `tests/regression/epf/epf_windows.sh` (section 4): a dry run
+  and `/cleanup`, a run (PASS), the index name taken (FAILED, exit 1, nothing changed), the
+  worker session killed in the first part (FAILED, exit 1, the part undone, triggers enabled,
+  undo back, index dropped), Ctrl+C in the first part (STOPPED, exit 5) then the run again
+  (PASS, the first part skipped). Each one gives the same exit code and the same screen as the
+  Linux wrapper on the same data, once paths, run numbers and times are set aside; the run
+  files (`manifest.txt`, `results.txt`, `verify.txt`, `report.txt`, `report.html`) are the
+  same too. No screen and no file holds the password.
+- **OP's Windows wrapper could not run (a bug from 5e6f010, found on the way):** `anon.ps1`
+  calls `Show-StatusText` while it loads the inventory, and no file of `op/lib` defined it:
+  under StrictMode every run, dry runs included, ended at the inventory step. OP's suite runs
+  the batch only for `/inventory`, so it never got there. `Show-StatusText` is now in
+  `op/lib/anon_screen.ps1`, as in EPF's screen.
+
 ## 4. Testing in the container
 
 Use the helpers in `tests/regression/epf/epf_container.sh`; its header lists every function:
@@ -304,6 +331,22 @@ then OP's Linux wrapper with `ANON_SYS_PASSWORD=$ORACLE_PASSWORD ANON_OP_PASSWOR
 `--auto --force`, on a `/tmp/v4/config/anonymization.ini` with
 `ORACLE_SID=localhost:1521/XEPDB1`, `PARALLEL_DEGREE=1` and both `MASK_*=y` (the tracked ini
 leaves the MASK keys out, and `--auto` needs them).
+
+The Windows wrapper against the Linux one (Git Bash on Windows; about 8 minutes):
+
+```bash
+bash tests/regression/epf/epf_windows.sh /c/Users/Asus/AppData/Local/Temp/epf_windows [dry run noindex kill stop]
+```
+
+It compiles `tests/regression/windows/Relay.cs` (a `sqlplus.exe` that runs sqlplus in the
+container, rewriting `@"<tree>\..."` to `/tmp/v4/...`) and `Keys.cs` (types into a console of
+the run's own: the answers at each prompt, then Ctrl+C) with the .NET Framework's `csc.exe`,
+copies `epf` and `config` to a tree of its own with no ini, then runs each scenario from a
+fresh fixture on both systems and compares the screens. The relay works for OP's `.bat` as
+well. Gotchas: `cmd.exe //c` breaks under `MSYS_NO_PATHCONV=1` (which `epf_container.sh`
+sets): unset it in a subshell; the Linux launcher `exec`s `bash .../epf/lib/epf.sh`, so a
+signal goes to that process, not to `run_epf_anonymization.sh`; a piped run cannot get Ctrl+C
+on Windows (keys are read only from a console), hence `Keys.cs`.
 
 - **The container's state now (end of the third session):** OP's regression suite ran last, so
   the OP fixture and ANON_META are what it left. OPPAYMENTS is the fixture after `--cleanup`
@@ -470,7 +513,9 @@ OP's, the tablespaces found by OP and EPF, OP's regression suite brought up to d
 all of it pushed. Then the two bank-detail choices were documented in OP's template ini and
 user guide (section 4), committed on main.
 
-Done in the fourth session: the user's three fresh-clone runs read, EPF's bulk index (section 3).
+Done in the fourth session: the user's three fresh-clone runs read, EPF's bulk index (section 3),
+EPF's Windows launcher and its tests against Linux, and OP's Windows wrapper made to run again
+(section 3).
 
 Left:
 
@@ -484,8 +529,11 @@ Left:
    `--cleanup`), which the container cannot show. Read the files, fix what they show, test the
    fix in the container, and add the gaps a clone shows to the inventory. Check the
    `tablespace_data`/`tablespace_index` lines of both manifests. A run with OP's Windows
-   wrapper uses the code ported in the third session: the suite checks its report and end
-   screen against Linux, but no live Windows run has used it yet (there is no relay).
+   wrapper uses the code ported in the third session and the `Show-StatusText` fix of the
+   fourth: the suite checks its report and end screen against Linux, and a static check finds
+   every command it calls defined. Still to do: an OP dry run through the relay (its tree:
+   `op` and `config` with no ini; answers: database, SYS password, OP password `op`, 15
+   switches, 2 bank questions). OP has no test like `epf_windows.sh` yet.
 2. **A question to relay to the other workspace's AI, if useful:** which
    `transmission_bank_param` keys hold values on the clones. The fixture has DNValue (3 rows)
    and FX_OTHER_KEY (4 rows, all NULL); the inventory decides only DNValue.

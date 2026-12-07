@@ -2,16 +2,18 @@
 
 This tool anonymizes the OPPAYMENTS schema of a restored copy of an EPF database. OP must have
 been anonymized on that copy first, because EPF takes the replacements that OP recorded in
-`anon_meta.code_map`. It runs on Linux with bash 4.2 or later and sqlplus, on the database host
-or on another one that reaches the database. What it covers is listed in
-`config/inventory_epf.csv`.
+`anon_meta.code_map`. It runs on Linux with bash 4.2 or later, and on Windows with Windows
+PowerShell 5.1, which Windows has. Either way it needs sqlplus, on the database host or on
+another one that reaches the database. Both launchers do the same run with the same screen, and
+leave the same files. What it covers is listed in `config/inventory_epf.csv`.
 
 ## Files
 
 | Path | What it holds |
 |------|---------------|
-| `run_epf_anonymization.sh` | The launcher |
-| `lib/` | The wrapper (`epf.sh`) and the programs that draw its screen and its report |
+| `run_epf_anonymization.sh` | The launcher on Linux |
+| `run_epf_anonymization.bat` | The launcher on Windows |
+| `lib/` | The wrapper (`epf.sh` on Linux, `epf.ps1` on Windows) and what draws its screen and its report |
 | `sql/10_*.sql` to `sql/66_*.sql` | The EPF tables of ANON_META, the engine and its nine parts. Every run installs them |
 | `sql/run/` | The wrapper's entry scripts (plan, start, status, recover, tune, cleanup, ...) |
 | `verify/verify_epf_coverage.sql` | The verifier: read-only and independent of the engine |
@@ -35,11 +37,23 @@ or from another one.
 
 ## Use
 
+On Linux:
+
 ```
 bash epf/run_epf_anonymization.sh --dryrun     # what a run would change; changes no data
 bash epf/run_epf_anonymization.sh              # the run: checks, shows, asks for YES
 bash epf/run_epf_anonymization.sh --cleanup    # when done with the copy: takes the tool out of OPPAYMENTS
 bash epf/run_epf_anonymization.sh --help       # every option
+```
+
+On Windows, from a Command Prompt or PowerShell window (`/dryrun`, `-dryrun` and `--dryrun`
+are the same option):
+
+```
+epf\run_epf_anonymization.bat /dryrun
+epf\run_epf_anonymization.bat
+epf\run_epf_anonymization.bat /cleanup
+epf\run_epf_anonymization.bat /help
 ```
 
 ## How a run works
@@ -66,10 +80,11 @@ bash epf/run_epf_anonymization.sh --help       # every option
   on a large copy one part can take long.
 - **A long run:** on the database host, start it in `tmux` or `screen`. A closed terminal or a
   dropped SSH connection does not stop a run: it goes on to its end without its screen, and its
-  folder says how far it got (`console.log`). If its session was lost (killed, or the database
-  restarted), `sqlplus sys@<database> as sysdba @epf/sql/run/recover.sql <run id>` ends it: it
-  enables the triggers it disabled, puts the undo back and drops the index. Then a new run
-  resumes.
+  folder says how far it got (`console.log`). On Windows, keep its window open to the end:
+  closing it is not a safe way to stop, Ctrl+C is. If its session was lost (killed, or the
+  database restarted), `sqlplus sys@<database> as sysdba @epf/sql/run/recover.sql <run id>`
+  ends it: it enables the triggers it disabled, puts the undo back and drops the index. Then a
+  new run resumes.
 - **At the end:** the verifier runs.
 
 | Exit code | Meaning |
@@ -81,9 +96,9 @@ bash epf/run_epf_anonymization.sh --help       # every option
 | 4 | INCOMPLETE: the bank details of the payments were kept |
 | 5 | Stopped with Ctrl+C |
 
-Every run, dry runs included, leaves a folder `epf/logs/<date>_<time>_E-<run>/`. It holds
-`report.html`, `report.txt`, `verify.txt`, `console.log`, `results.txt`, `manifest.txt` and
-`inventory.sql`.
+Every run, dry runs included, leaves a folder `epf/logs/<date>_<time>_E-<run>/`
+(`epf\logs\...` on Windows). It holds `report.html`, `report.txt`, `verify.txt`, `console.log`,
+`results.txt`, `manifest.txt` and `inventory.sql`.
 
 ## The verifier by hand
 
@@ -93,7 +108,8 @@ Start sqlplus from the folder of the tree:
 sqlplus sys@<database> as sysdba @epf/verify/verify_epf_coverage.sql [run id]
 ```
 
-`<database>` is the alias the run used. With no run id, it verifies the last completed run.
+`<database>` is the alias the run used. With no run id, it verifies the last completed run. On
+Windows the path is `@epf\verify\verify_epf_coverage.sql`.
 
 Exit codes: 0 PASS, 2 FAIL, 3 REVIEW, 4 DISABLED, 1 could not run.
 
@@ -106,4 +122,15 @@ run reported PASS with client data still present.
 
 `tests/regression/epf/` holds the tests in the Docker container: the fixture, the helpers
 (`epf_container.sh`, whose header lists them) and the verifier's negative test
-(`epf_corrupt.sql`).
+(`epf_corrupt.sql`). Two compare the Windows wrapper with the Linux one, from Git Bash on
+Windows:
+
+- `epf_windows.sh` runs both launchers on the same data and compares their screens and exit
+  codes: a dry run and `--cleanup`, a run (PASS), a run whose index cannot be built (FAILED), a
+  run whose session is killed (FAILED), and Ctrl+C (STOPPED) then the run again (PASS). On
+  Windows, sqlplus is a stand-in that runs sqlplus in the container
+  (`tests/regression/windows/Relay.cs`), and Ctrl+C is typed into a console of the run's own
+  (`tests/regression/windows/Keys.cs`). `epf_slow.sql` slows the fixture's payment hash down,
+  so that a part lasts long enough to be stopped or killed.
+- `epf_parity.sh` draws the end of a run and `report.html` from one run folder both ways (the awk
+  programs and `epf_end_screen.ps1` with `lib/epf_html.ps1`), and compares them.
