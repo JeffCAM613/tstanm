@@ -108,7 +108,6 @@ function column_figures(it,   name, lname, phase, i, mine, o, lo, p, q, inner, c
     name = IT_TABLE[it] "." IT_COLUMN[it]
     lname = tolower(name)
     phase = IT_RULE[it]
-    if (phase != "CODE" && phase != "NULL_OUT" && phase != "DESCRIPTION" && phase != "SELF_CODE") phase = ""
     CF_ROWS = 0; CF_X = 0; CF_MS = 0; CF_REVIEW = 0; CF_STATUSES = ","; CF_NSTATUSES = 0; CF_SHARED = 0; CF_CHECK = ""
     for (i = 1; i <= ST_N; i++) {
         if (phase == "" || toupper(ST_PHASE[i]) != phase) continue
@@ -123,7 +122,7 @@ function column_figures(it,   name, lname, phase, i, mine, o, lo, p, q, inner, c
             n = split(inner, cols, ",")
             for (k = 1; k <= n; k++) {
                 c = cols[k]
-                if (tolower(substr(c, length(c) - 7)) == "(masked)" && length(c) >= 8) c = substr(c, 1, length(c) - 8)
+                if (tolower(substr(c, length(c) - 11)) == "(anonymized)" && length(c) >= 12) c = substr(c, 1, length(c) - 12)
                 if (tolower(trim(c)) == tolower(IT_COLUMN[it])) mine = 1
             }
             if (mine && n > 1) CF_SHARED = 1
@@ -140,7 +139,7 @@ function column_figures(it,   name, lname, phase, i, mine, o, lo, p, q, inner, c
     rank["FAIL"] = 5; rank["REVIEW"] = 4; rank["DISABLED"] = 3; rank["WARN"] = 2; rank["PASS"] = 1; rank["SKIP"] = 0; rank["INFO"] = 0
     best = -1
     for (i = 1; i <= V_N; i++) {
-        if (V_PART[i] != "RESIDUAL" && V_PART[i] != "FREETEXT" && V_PART[i] != "LABELS") continue
+        if (V_PART[i] != "RESIDUAL" && V_PART[i] != "FREETEXT" && V_PART[i] != "LABELS" && V_PART[i] != "BANK_DETAILS") continue
         chk = V_CHECK[i]
         sub(/ .*$/, "", chk)
         if (tolower(chk) != lname) continue
@@ -299,8 +298,8 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
         inner = table_start(head, num, "")
         inner = inner work_row("Free text emptied", FREE_COLUMNS, FREE_ROWS, "-", FREE_MS, dry, num)
         inner = inner work_row("Identifiers renamed", IDS_COLUMNS, IDS_ROWS, fmt_count(IDS_X), IDS_MS, dry, num)
-        inner = inner work_row("Labels masked", LABELS_COLUMNS, LABELS_ROWS, "-", LABELS_MS, dry, num)
-        inner = inner work_row("Attributes masked", ATTRS_COLUMNS, ATTRS_ROWS, "-", ATTRS_MS, dry, num)
+        inner = inner work_row("Labels anonymized", LABELS_COLUMNS, LABELS_ROWS, "-", LABELS_MS, dry, num)
+        inner = inner work_row("Attributes anonymized", ATTRS_COLUMNS, ATTRS_ROWS, "-", ATTRS_MS, dry, num)
         if (REVIEW_ROWS > 0) {
             text = cells4("Left as they are, for review", REVIEW_COLUMNS "", fmt_count(REVIEW_ROWS), "-")
             if (!dry) text = text SUBSEP "-"
@@ -308,11 +307,11 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
         }
         inner = inner table_end()
         title = "What was done"
-        note = "Columns: those of the inventory in this database. Free text: the rows that had a value, in " FREE_TABLES \
+        note = "Columns: those of the inventory in this database, without the ones a switch keeps as they are. Free text: the rows that had a value, in " FREE_TABLES \
                " tables, one statement per table. " IDS_NOCLIENT " identifier columns held no client code."
         if (dry) {
             title = "What a run would change"
-            note = "Columns: those of the inventory in this database. Rows: what the count found; a run changes the same rows unless the data changes in between. Free text: the rows with a value, in " \
+            note = "Columns: those of the inventory in this database, without the ones a switch keeps as they are. Rows: what the count found; a run changes the same rows unless the data changes in between. Free text: the rows with a value, in " \
                    FREE_TABLES " tables."
         } else if (status != "COMPLETED") {
             title = "What was done before the run ended"
@@ -326,6 +325,7 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
         verify_parts()
         for (i = 1; i <= VP_N; i++) {
             p = pill("ok", "Pass")
+            if (VP_PART[i] != "SETTINGS" && VP_CHECKED[i] == 0 && VP_OFF[i] > 0) p = pill("warn", "Off")
             text = fmt_count(VP_CHECKED[i]) " checked"
             if (VP_PART[i] == "SETTINGS") {
                 if (VP_OFF[i] > 0) { p = pill("warn", "Off"); text = VP_OFF[i] " protections switched off" }
@@ -335,6 +335,7 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
             } else if (VP_REVIEW[i] > 0) {
                 p = pill("warn", "Review"); text = text "; " VP_REVIEW[i] " hold values left for review"
             }
+            if (VP_PART[i] != "SETTINGS" && VP_OFF[i] > 0) text = text "; " VP_OFF[i] " kept as they are"
             if (VP_SKIPPED[i] > 0) text = text "; " VP_SKIPPED[i] " not in this database"
             li = li "<li>" p " <strong>" VP_NAME[i] "</strong> <span class=\"muted\">" html(text) "</span></li>"
         }
@@ -457,12 +458,15 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
     # The switches.
     if (SET_N > 0) {
         word["Y"] = "yes"; word["N"] = "<strong>no</strong>"
+        bank_word["Y"] = "anonymized"; bank_word["N"] = "<strong>kept for troubleshooting</strong>"
         inner = table_start(cells4("Category", "Rename codes", "Labels", "Attributes"), "", "")
         for (i = 1; i <= SET_N; i++) {
             inner = inner table_row(cells4(CATEGORY_NAME[SET_CAT[i]], word[toupper(SET_ID[i])], word[toupper(SET_DESC[i])],
                                            word[toupper(SET_ATTR[i])]), "")
         }
-        inner = inner table_row(cells4("Free text", "always emptied", "", ""), "") table_end()
+        inner = inner table_row(cells4("Other free text", "always emptied", "", ""), "")
+        inner = inner table_row(cells4("Master bank details", bank_word[toupper(m["mask_bank_account_details"])], "", ""), "")
+        inner = inner table_row(cells4("Transaction IBAN/RIB", bank_word[toupper(m["mask_transaction_bank_details"])], "", ""), "") table_end()
         options = "APPROVE_STRUCTURE_ONLY_ACCOUNTS=" m["approve_structure_only_accounts"] ", PARALLEL_DEGREE=" m["parallel_degree"] \
                   ", FAIL_ON_MISSING_OBJECT=" m["fail_on_missing_object"] ", CUSTOM_INVENTORY=" m["custom_inventory"] \
                   " (" m["inventory_site"] " items)"
@@ -538,7 +542,7 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
     here = 0
     for (i = 1; i <= IT_N; i++) if (IT_STATE[i] == "HERE") here++
     if (here > 0 && ST_N > 0) {
-        whatOf["CODE"] = "identifier"; whatOf["NULL_OUT"] = "free text"; whatOf["DESCRIPTION"] = "label"; whatOf["SELF_CODE"] = "attribute"
+        whatOf["CODE"] = "identifier"; whatOf["NULL_OUT"] = "free text"; whatOf["DESCRIPTION"] = "label"; whatOf["SELF_CODE"] = "attribute"; whatOf["DERIVE"] = "synthetic bank detail"
         num = dry ? ",0,3,4," : ",0,3,4,5,"
         if (dry) head = "#" SUBSEP "Column" SUBSEP "What it is" SUBSEP "Rows to change" SUBSEP "X_" SUBSEP "A run would"
         else head = "#" SUBSEP "Column" SUBSEP "What it is" SUBSEP "Rows changed" SUBSEP "X_" SUBSEP "Time" SUBSEP "Verification"

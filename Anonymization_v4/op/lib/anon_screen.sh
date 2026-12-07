@@ -205,6 +205,7 @@ new_run_state() {   # VERSION DRY TNS DATABASE
     WORKER=-1
     MONITOR=-1
     RUN_LIVE=1
+    RUN_PAUSE_NOTED=0
     LAST_STEP=0
     RUN_WORKING=0
     RUN_VERIFYING=0
@@ -452,7 +453,7 @@ step_objects() {   # PHASE OBJECT
         table=${BASH_REMATCH[1]}
         IFS=, read -r -a cols <<< "${BASH_REMATCH[2]}"
         for col in "${cols[@]}"; do
-            [[ ${col,,} == *'(masked)' ]] && col=${col:0:${#col}-8}
+            [[ ${col,,} == *'(anonymized)' ]] && col=${col:0:${#col}-12}
             trim col "$col"
             STEP_OBJECTS+=("$table.$col")
         done
@@ -567,7 +568,17 @@ show_flow_status() {   # poll|none
     local text='' key longpct ppm part bar reached total count clock words left
     (( FLOW_ON && FLOW_OPEN )) || return 0
     if (( F_HEADER[FLOW_N - 1] )); then
-        [ "$1" = poll ] && (( P_HAS_PROGRESS )) || return 0
+        if [ "$1" != poll ] || (( ! P_HAS_PROGRESS )); then
+            # Under a heading the screen shows what the last look at the run
+            # found. With no look at it - the live view paused or off - it
+            # would stand still, as if the run did: say that it goes on.
+            live_note words
+            [ -z "$words" ] && return 0
+            now
+            fmt_clock clock $((NOW - FLOW_STARTED))
+            show_status_text "         still running $clock . $words"
+            return 0
+        fi
         kind_key key "$P_PHASE"
         [ -z "$key" ] && return 0
         show_ended_kinds "$key"
@@ -617,11 +628,28 @@ show_flow_status() {   # poll|none
         flow_line text running "$clock"
         [ -n "$words" ] && text+=" . $words"
     fi
+    show_status_text "$text"
+}
+
+# A line of the status: in place on a terminal, else written once a minute.
+show_status_text() {   # TEXT
     if (( STATUS_LINE )); then
-        show_status "$text"
+        show_status "$1"
     else
         now
-        (( NOW - LAST_CONSOLE >= 60 )) && write_out "$text" DarkGray nolog
+        (( NOW - LAST_CONSOLE >= 60 )) && write_out "$1" DarkGray nolog
+    fi
+}
+
+# Why the screen has no live figures, in words, in VAR: empty while the live
+# view works.
+live_note() {   # VAR
+    if (( MONITOR < 0 || ! RUN_LIVE )); then
+        printf -v "$1" '%s' 'no live view; the run goes on'
+    elif [ -n "${S_AWAIT[MONITOR]}" ]; then
+        printf -v "$1" '%s' 'live view paused, the database is busy; the run goes on'
+    else
+        printf -v "$1" '%s' ''
     fi
 }
 
@@ -652,8 +680,14 @@ show_switches() {
         printf -v line '   %-26s%-15s%-9s%s' "${CATEGORY_NAMES[$c]}" "${word[$id]}" "${word[$desc]}" "${word[$attr]}"
         write_out "$line" "$color"
     done
-    printf -v line '   %-26s%s' 'Free text' 'always emptied'
+    printf -v line '   %-26s%s' 'Other free text' 'always emptied'
     write_out "$line"
+    for c in MASK_BANK_ACCOUNT_DETAILS MASK_TRANSACTION_BANK_DETAILS; do
+        if [[ $c == MASK_BANK_ACCOUNT_DETAILS ]]; then name='Master bank details'; else name='Transaction IBAN/RIB'; fi
+        if [[ ${SET[$c]} == y ]]; then attr='anonymize'; else attr='keep for troubleshooting'; off+=("$name"); fi
+        printf -v line '   %-26s%s' "$name" "$attr"
+        write_out "$line"
+    done
     if (( ${#off[@]} == 0 )); then
         write_out '   Every switch is on: a full anonymization.'
     else
@@ -719,10 +753,10 @@ show_ready_banner() {
         fi
         fmt_plural text "$ids" identity identities
         fmt_plural count "$PLAN_CODE" 'identifier column'
-        write_wrapped '  - ' "$text get their E_, P_, T_, X_ or CB_ value, in $count; their labels and attributes are masked with it$before" White
+        write_wrapped '  - ' "$text get their E_, P_, T_, X_ or CB_ value, in $count; their labels and attributes are anonymized with it$before" White
         fmt_plural text "$PLAN_FREE" 'free-text column'
         fmt_plural count $((PLAN_LABELS + PLAN_ATTRS)) 'label and attribute column'
-        write_wrapped '  - ' "$text emptied, $count masked" White
+        write_wrapped '  - ' "$text emptied, $count anonymized" White
     fi
     n=0
     for key in "${SWITCH_KEYS[@]}"; do [ "${SET[$key]}" = n ] && n=$((n + 1)); done

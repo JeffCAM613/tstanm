@@ -84,11 +84,9 @@ DECLARE
    v_plan     NUMBER;
    v_mappings NUMBER;
    v_items    NUMBER;
-   v_n_check  NUMBER;
-   v_n_fail   NUMBER;
    v_verdict  VARCHAR2(12);
-   v_trees    VARCHAR2(1000);
-   v_folders  VARCHAR2(1000);
+   v_master   VARCHAR2(1);
+   v_tx       VARCHAR2(1);
 
    -- -------------------------------------------------------------------------
    PROCEDURE say(p_text IN VARCHAR2 DEFAULT '') IS
@@ -104,6 +102,34 @@ DECLARE
       say(' ' || p_text);
       say('====================================================================');
    END heading;
+
+
+   -- "checked N, failed M" for a part: what was checked is a pass, a failure
+   -- or a value for review. What is not on this instance, and what a switch
+   -- keeps as it is, was not checked: it follows in brackets.
+   PROCEDURE say_checked(p_part IN VARCHAR2) IS
+      v_checked NUMBER;
+      v_failed  NUMBER;
+      v_skipped NUMBER;
+      v_off     NUMBER;
+      v_more    VARCHAR2(200);
+   BEGIN
+      SELECT COUNT(CASE WHEN status IN (c_pass, c_fail, c_review) THEN 1 END),
+             COUNT(CASE WHEN status = c_fail THEN 1 END),
+             COUNT(CASE WHEN status = c_skip THEN 1 END),
+             COUNT(CASE WHEN status = c_disabled THEN 1 END)
+        INTO v_checked, v_failed, v_skipped, v_off
+        FROM anon_meta.verify_result WHERE part = p_part;
+      IF v_skipped > 0 THEN
+         v_more := v_skipped || ' not on this instance';
+      END IF;
+      IF v_off > 0 THEN
+         v_more := v_more || CASE WHEN v_more IS NOT NULL THEN ', ' END || v_off || ' kept as they are';
+      END IF;
+      say;
+      say('  checked ' || v_checked || ', failed ' || v_failed
+          || CASE WHEN v_more IS NOT NULL THEN ' (' || v_more || ')' END);
+   END say_checked;
 
 
    FUNCTION object_exists(p_table IN VARCHAR2, p_column IN VARCHAR2) RETURN BOOLEAN IS
@@ -278,12 +304,12 @@ BEGIN
     GROUP BY key_code;
    COMMIT;
 
-   -- The trees whose folder rows are named after clients ([folders: ...] on
-   -- structure.code), and the condition that picks those rows (alias t).
-   SELECT MAX(folder_trees) INTO v_trees
-     FROM anon_meta.anon_inventory WHERE table_name = 'STRUCTURE' AND column_name = 'CODE';
-   v_folders := CASE WHEN v_trees IS NULL THEN '1 = 0'
-                     ELSE 't.ecran IS NULL AND INSTR(''' || v_trees || ''', '','' || t.structure || '','') > 0' END;
+   SELECT JSON_VALUE(config_json,'$.mask_bank_account_details'),
+          JSON_VALUE(config_json,'$.mask_transaction_bank_details') INTO v_master, v_tx
+     FROM anon_meta.anon_run WHERE run_id = v_run;
+   IF NVL(v_master,'?') NOT IN ('Y','N') OR NVL(v_tx,'?') NOT IN ('Y','N') THEN
+      RAISE_APPLICATION_ERROR(-20030,'No bank identifier choices recorded for this run; use the matching verifier.');
+   END IF;
 
 
    -- =========================================================================
@@ -408,11 +434,7 @@ BEGIN
       END IF;
    END;
 
-   SELECT COUNT(*), COUNT(CASE WHEN status = c_fail THEN 1 END)
-     INTO v_n_check, v_n_fail
-     FROM anon_meta.verify_result WHERE part = 'IDENTITY' AND status <> c_info;
-   say;
-   say('  checked ' || v_n_check || ', failed ' || v_n_fail);
+   say_checked('IDENTITY');
 
 
    -- =========================================================================
@@ -435,10 +457,17 @@ BEGIN
       v_unknown  NUMBER;
       v_unk_cols NUMBER := 0;
       v_unk_rows NUMBER := 0;
+      v_kept_cols NUMBER := 0;
+      v_kept_rows NUMBER := 0;
+      v_dom      VARCHAR2(12);
+      v_has      VARCHAR2(400);
+      v_in       VARCHAR2(4100);
 
-      -- One pass over one column, every question answered at once.
+      -- One pass over one column, every question answered at once. p_expr: the
+      -- text to read instead of the column itself - one part of a value joined by |.
       PROCEDURE scan(p_table IN VARCHAR2, p_column IN VARCHAR2, p_domain IN VARCHAR2,
-                     p_filter IN VARCHAR2) IS
+                     p_filter IN VARCHAR2, p_expr IN VARCHAR2 DEFAULT NULL) IS
+         v_read    VARCHAR2(400) := NVL(p_expr, 't.' || p_column);
          v_own_on  VARCHAR2(400);
          v_own_off VARCHAR2(400);
          v_oth     VARCHAR2(400);
@@ -463,14 +492,6 @@ BEGIN
             v_oth     := '1 = 0';
             v_wr      := '1 = 0';
             v_amb     := 'k.p_old = ''Y'' AND k.a_old = ''Y''';
-         ELSIF p_domain = 'FOLDER' THEN
-            -- A folder row named after a client takes the party's translation
-            -- first, else the account's: either replacement is right here.
-            v_own_on  := '(k.p_old_on = ''Y'') OR (k.p_old IS NULL AND k.a_old_on = ''Y'')';
-            v_own_off := '(k.p_old_on = ''N'') OR (k.p_old IS NULL AND k.a_old_on = ''N'')';
-            v_oth     := '1 = 0';
-            v_wr      := '1 = 0';
-            v_amb     := '1 = 0';
          END IF;
 
          -- A blank value is no code at all: not counted as an unknown one.
@@ -482,38 +503,53 @@ BEGIN
          || ' COUNT(CASE WHEN ' || v_wr      || ' THEN 1 END),'
          || ' COUNT(CASE WHEN k.stray_new = ''Y'' THEN 1 END),'
          || ' COUNT(CASE WHEN ' || v_amb     || ' THEN 1 END),'
-         || ' COUNT(CASE WHEN TRIM(t.' || p_column || ') IS NOT NULL AND k.key_code IS NULL THEN 1 END)'
+         || ' COUNT(CASE WHEN TRIM(' || v_read || ') IS NOT NULL AND k.key_code IS NULL THEN 1 END)'
          || '  FROM op.' || p_table || ' t'
-         || '  LEFT JOIN anon_meta.verify_key k ON k.key_code = t.' || p_column
+         || '  LEFT JOIN anon_meta.verify_key k ON k.key_code = ' || v_read
          || CASE WHEN p_filter IS NOT NULL THEN ' WHERE ' || p_filter END
             INTO v_total, v_on, v_off, v_other, v_wrong, v_stray, v_ambig, v_unknown;
       END scan;
 
-      PROCEDURE judge(p_check IN VARCHAR2, p_domain IN VARCHAR2, p_track_unknown IN BOOLEAN) IS
-         v_why VARCHAR2(400);
+      -- p_other_ok: a [no-harvest] column holds other codes as well, so a value
+      -- there that equals an original of the OTHER domain is such a code that
+      -- happens to be named like a client identifier (an interest-scale
+      -- condition named after a bank account). It stays by design: counted and
+      -- reported as information, never a failure. In every other column it is
+      -- a failure: the column may hold both domains and needs another category.
+      PROCEDURE judge(p_check IN VARCHAR2, p_domain IN VARCHAR2, p_track_unknown IN BOOLEAN,
+                      p_other_ok IN BOOLEAN DEFAULT FALSE) IS
+         v_why       VARCHAR2(400);
+         v_other_bad NUMBER := CASE WHEN p_other_ok THEN 0 ELSE v_other END;
       BEGIN
          v_why := CASE
                      WHEN v_on > 0 THEN n(v_on) || ' original(s) of this column''s domain remain'
-                     WHEN v_other > 0 THEN n(v_other) || ' original(s) of the OTHER domain remain - '
+                     WHEN v_other_bad > 0 THEN n(v_other_bad) || ' original(s) of the OTHER domain remain - '
                           || 'the column may hold both; review its category'
                      WHEN v_wrong > 0 THEN n(v_wrong) || ' replacement(s) of the wrong domain are present'
                      WHEN v_stray > 0 THEN n(v_stray) || ' replacement(s) that are no identity''s own'
                   END;
          classify('RESIDUAL', p_check, 'no original value remains', v_total,
-                  v_on + v_other + v_wrong + v_stray, v_why, v_ambig, v_off,
+                  v_on + v_other_bad + v_wrong + v_stray, v_why, v_ambig, v_off,
                   CASE WHEN p_track_unknown THEN v_unknown ELSE 0 END);
+         IF p_other_ok AND v_other > 0 THEN
+            record('RESIDUAL', p_check || ' [other domain]', 'kept by design', v_total, v_other, c_info,
+                   n(v_other) || ' value(s) equal an original ' || CASE p_domain WHEN 'BANK_ACCOUNT' THEN 'party' ELSE 'bank account' END
+                || ' identifier: a [no-harvest] column holds other codes too, so they stay');
+            v_kept_cols := v_kept_cols + 1;
+            v_kept_rows := v_kept_rows + v_other;
+         END IF;
          IF p_track_unknown AND v_unknown > 0 THEN
             v_unk_cols := v_unk_cols + 1;
             v_unk_rows := v_unk_rows + v_unknown;
          END IF;
       END judge;
    BEGIN
-      FOR r IN (SELECT table_name, column_name, category, harvest, row_scope
+      FOR r IN (SELECT table_name, column_name, category, harvest, row_scope, pipe_domain
                   FROM anon_meta.anon_inventory
                  WHERE rule = 'CODE'
                  ORDER BY seq) LOOP
 
-         v_obj := LOWER(r.table_name) || '.' || LOWER(r.column_name);
+         v_obj := op.anon_engine.row_label(r.table_name, r.column_name, 'CODE', r.category);
 
          IF NOT object_exists(r.table_name, r.column_name) THEN
             v_skipped := v_skipped + 1;
@@ -529,10 +565,6 @@ BEGIN
             judge(v_obj || ' [account nodes]', 'ACCOUNT', FALSE);
             scan(r.table_name, r.column_name, 'PARTY', 't.ecran = ''w_tiers''');
             judge(v_obj || ' [party nodes]', 'PARTY', FALSE);
-            IF v_trees IS NOT NULL THEN
-               scan(r.table_name, r.column_name, 'FOLDER', v_folders);
-               judge(v_obj || ' [folders]', 'FOLDER', FALSE);
-            END IF;
 
             -- Any other node keeps its code by design, even one that is also
             -- a client identifier: a screen other than w_tiers and
@@ -541,14 +573,13 @@ BEGIN
             EXECUTE IMMEDIATE
                'SELECT COUNT(*) FROM op.structure t JOIN anon_meta.verify_key k ON k.key_code = t.code'
             || ' WHERE NVL(t.ecran, ''~'') NOT IN (''w_tiers'', ''w_compte_banque'')'
-            || '   AND NOT (' || v_folders || ')'
             || '   AND (k.p_old = ''Y'' OR k.a_old = ''Y'')'
                INTO v_total;
             record('RESIDUAL', v_obj || ' [other screens, other folders]', 'kept by design', v_total,
                    NULL, c_info, n(v_total) || ' node(s) keep a code that is also a client identifier: '
-                || 'their screen is not a party or an account, or their tree is not a folder tree');
+                || 'their screen is neither w_tiers nor w_compte_banque');
             IF v_total > 0 THEN
-               say('  INFO     ' || n(v_total) || ' node(s) on other screens or outside the folder trees '
+               say('  INFO     ' || n(v_total) || ' other-screen or no-screen node(s) '
                    || 'keep a code that is also a client identifier (by design)');
             END IF;
 
@@ -585,16 +616,70 @@ BEGIN
                say('  INFO     ' || n(v_other) || ' structure.pere value(s) point at no node of their own tree');
             END IF;
 
+         ELSIF r.category IN ('BIC', 'BIC_BANK', 'BIC_LOCATION', 'BIC_BRANCH') THEN
+            -- A bank identifier code is no identity of the plan. Every value
+            -- that holds a letter or a digit must be a replacement recorded in
+            -- anon_meta.component_map: an original BIC left in the column is not
+            -- one. A branch XXX is kept by design.
+            v_in := CASE r.category WHEN 'BIC' THEN '''BIC'', ''OTHER'''
+                                    WHEN 'BIC_BANK' THEN '''BANK'', ''OTHER'''
+                                    WHEN 'BIC_LOCATION' THEN '''LOCATION'', ''OTHER'''
+                                    ELSE '''BRANCH'', ''OTHER''' END;
+            EXECUTE IMMEDIATE
+               'SELECT COUNT(*),'
+            || ' COUNT(CASE WHEN m.anonymized_value IS NULL AND REGEXP_LIKE(t.' || r.column_name
+            || ', ''[A-Za-z0-9]'', ''c'')'
+            || CASE WHEN r.category = 'BIC_BRANCH' THEN ' AND t.' || r.column_name || ' <> ''XXX''' END
+            || ' THEN 1 END)'
+            || '  FROM op.' || r.table_name || ' t'
+            || '  LEFT JOIN (SELECT DISTINCT anonymized_value FROM anon_meta.component_map'
+            || '              WHERE component_type IN (' || v_in || ')) m'
+            || '    ON m.anonymized_value = t.' || r.column_name
+            || ' WHERE t.' || r.column_name || ' IS NOT NULL'
+            || CASE WHEN r.row_scope IS NOT NULL THEN ' AND ' || r.row_scope END
+               INTO v_total, v_on;
+            classify('RESIDUAL', v_obj, 'every value is a recorded replacement', v_total, v_on,
+                     n(v_on) || ' value(s) are no recorded replacement - an original bank identifier remains',
+                     0, 0);
+
          ELSE
-            -- Only the rows its [only-where: ...] selects hold identifiers. A
-            -- column marked [no-harvest] holds other codes as well, so the
-            -- values that are no identifier are not counted as unknown there.
-            scan(r.table_name, r.column_name,
-                 CASE r.category WHEN 'BANK_ACCOUNT' THEN 'ACCOUNT' WHEN 'MIXED' THEN 'MIXED'
-                                 ELSE 'PARTY' END, r.row_scope);
-            judge(v_obj, r.category, NVL(r.harvest, 'Y') = 'Y');
+            -- Only the rows its [only-where: ...] or [only-if: ...] selects hold
+            -- identifiers. A column marked [no-harvest] holds other codes as
+            -- well, so the values that are no identifier are not counted as
+            -- unknown there.
+            v_dom := CASE r.category WHEN 'BANK_ACCOUNT' THEN 'ACCOUNT' WHEN 'MIXED' THEN 'MIXED'
+                                     ELSE 'PARTY' END;
+            IF r.pipe_domain IS NULL THEN
+               scan(r.table_name, r.column_name, v_dom, r.row_scope);
+               judge(v_obj, r.category, NVL(r.harvest, 'Y') = 'Y', NVL(r.harvest, 'Y') = 'N');
+            ELSE
+               -- A value may be two codes joined by | (account|entity). The
+               -- values without one are read as they are; the others part by
+               -- part, each in its own domain.
+               v_has := 'INSTR(t.' || r.column_name || ', ''|'') > 0';
+               v_in  := CASE WHEN r.row_scope IS NOT NULL THEN r.row_scope || ' AND ' END;
+               scan(r.table_name, r.column_name, v_dom,
+                    v_in || 'INSTR(t.' || r.column_name || ', ''|'') = 0');
+               judge(v_obj, r.category, NVL(r.harvest, 'Y') = 'Y', NVL(r.harvest, 'Y') = 'N');
+               scan(r.table_name, r.column_name, v_dom, v_in || v_has,
+                    'SUBSTR(t.' || r.column_name || ', 1, INSTR(t.' || r.column_name || ', ''|'') - 1)');
+               judge(v_obj || ' [first of two codes]', r.category, FALSE);
+               scan(r.table_name, r.column_name, r.pipe_domain, v_in || v_has,
+                    'SUBSTR(t.' || r.column_name || ', INSTR(t.' || r.column_name || ', ''|'') + 1)');
+               judge(v_obj || ' [second of two codes]',
+                     CASE r.pipe_domain WHEN 'ACCOUNT' THEN 'BANK_ACCOUNT' ELSE 'PARTY' END, FALSE);
+            END IF;
          END IF;
       END LOOP;
+
+      -- Configuration names that equal a client identifier of the other domain,
+      -- in the [no-harvest] columns that hold other codes too. Not a leak by
+      -- this tool's definition: counted here, never part of the verdict.
+      IF v_kept_rows > 0 THEN
+         say('  INFO     ' || n(v_kept_rows) || ' value(s) in ' || v_kept_cols
+             || ' [no-harvest] column(s) are named like an identifier of the other domain: '
+             || 'codes of another kind, kept by design');
+      END IF;
 
       -- Values in identifier columns that are no recorded original and no
       -- replacement. A code whose master was deleted is captured by the run
@@ -612,11 +697,7 @@ BEGIN
       END IF;
    END;
 
-   SELECT COUNT(*), COUNT(CASE WHEN status = c_fail THEN 1 END)
-     INTO v_n_check, v_n_fail
-     FROM anon_meta.verify_result WHERE part = 'RESIDUAL' AND status <> c_warn;
-   say;
-   say('  checked ' || v_n_check || ', failed ' || v_n_fail);
+   say_checked('RESIDUAL');
 
 
    -- =========================================================================
@@ -632,12 +713,12 @@ BEGIN
       v_nullable VARCHAR2(1);
       v_type     VARCHAR2(30);
    BEGIN
-      FOR r IN (SELECT table_name, column_name
+      FOR r IN (SELECT table_name, column_name, row_scope
                   FROM anon_meta.anon_inventory
                  WHERE rule = 'NULL_OUT'
                  ORDER BY seq) LOOP
 
-         v_obj := LOWER(r.table_name) || '.' || LOWER(r.column_name);
+         v_obj := op.anon_engine.row_label(r.table_name, r.column_name, 'NULL_OUT', 'NONE');
 
          IF NOT object_exists(r.table_name, r.column_name) THEN
             v_skipped := v_skipped + 1;
@@ -646,6 +727,12 @@ BEGIN
             CONTINUE;
          END IF;
 
+         IF (op.anon_engine.bank_group(r.table_name,r.column_name) = 'MASTER' AND v_master = 'N')
+            OR (op.anon_engine.bank_group(r.table_name,r.column_name) = 'TRANSACTION' AND v_tx = 'N') THEN
+            record('FREETEXT',v_obj,'retained by client choice',NULL,NULL,c_disabled,
+                   'Retained for bank-statement troubleshooting; not verified as anonymized.');
+            CONTINUE;
+         END IF;
          SELECT MAX(nullable), MAX(data_type) INTO v_nullable, v_type
            FROM all_tab_columns
           WHERE owner = 'OP' AND table_name = r.table_name AND column_name = r.column_name;
@@ -665,62 +752,64 @@ BEGIN
             || '                             AND ' || r.column_name || ' <> ''' || c_mask || ''''
             || '                             AND ' || r.column_name || ' <> SUBSTR(''' || c_mask
             || '''                                 , 1, LENGTH(' || r.column_name || '))'
+            -- A NOT NULL column of a unique key is overwritten with the row's own id.
+            || CASE WHEN v_nullable = 'N' AND op.anon_engine.in_unique_key(r.table_name, r.column_name)
+                    THEN ' AND ' || r.column_name || ' <> ROWIDTOCHAR(ROWID)' END
             || '                            THEN 1 END)'
-            || '  FROM op.' || r.table_name
+            -- Only the rows its [only-if: ...] selects are to be empty.
+            || '  FROM op.' || r.table_name || ' t'
+            || CASE WHEN r.row_scope IS NOT NULL THEN ' WHERE ' || r.row_scope END
                INTO v_total, v_bad;
          ELSE
+            -- COUNT(col) is refused for a LOB column (ORA-00932): count the rows
+            -- that hold a value with a CASE, which any type accepts.
             EXECUTE IMMEDIATE
-               'SELECT COUNT(*), COUNT(' || r.column_name || ') FROM op.' || r.table_name
+               'SELECT COUNT(*), COUNT(CASE WHEN ' || r.column_name || ' IS NOT NULL THEN 1 END)'
+            || '  FROM op.' || r.table_name || ' t'
+            || CASE WHEN r.row_scope IS NOT NULL THEN ' WHERE ' || r.row_scope END
                INTO v_total, v_bad;
          END IF;
 
          IF v_bad = 0 THEN
-            record('FREETEXT', v_obj, 'empty or masked', v_total, 0, c_pass);
+            record('FREETEXT', v_obj, 'empty or anonymized', v_total, 0, c_pass);
          ELSE
             -- Including a NOT NULL non-character column: it has no valid
             -- masking value, preflight refuses to start on one, and it is never
             -- reported as clean.
-            record('FREETEXT', v_obj, 'empty or masked', v_total, v_bad, c_fail,
+            record('FREETEXT', v_obj, 'empty or anonymized', v_total, v_bad, c_fail,
                    CASE WHEN v_nullable = 'N' AND v_type NOT IN ('VARCHAR2', 'CHAR', 'NVARCHAR2', 'NCHAR')
-                        THEN 'NOT NULL ' || v_type || ' - it can be neither emptied nor masked; '
+                        THEN 'NOT NULL ' || v_type || ' - it can be neither emptied nor anonymized; '
                           || 'the content is still present'
                         ELSE 'free text or PII survived' END);
             show('FAIL', v_obj, v_bad, v_total, 'values still present');
          END IF;
       END LOOP;
 
-      -- structure's folder rows - rows with no screen. Their text is free
-      -- text, except on a folder row named after a client, whose label is
-      -- checked in PART 4. Checked when the inventory covers the column.
-      SELECT COUNT(*) INTO v_bad
-        FROM anon_meta.anon_inventory WHERE table_name = 'STRUCTURE' AND column_name = 'DESCRIPTION';
-      IF v_bad > 0 AND object_exists('STRUCTURE', 'DESCRIPTION') AND object_exists('STRUCTURE', 'ECRAN') THEN
-         v_obj := 'structure.description [folder rows]';
-         EXECUTE IMMEDIATE
-            'SELECT COUNT(*), COUNT(CASE WHEN t.description IS NOT NULL'
-         || '                             AND t.description <> ''' || c_mask || ''''
-         || '                             AND t.description <> SUBSTR(''' || c_mask || ''', 1, LENGTH(t.description))'
-         || '                            THEN 1 END)'
-         || '  FROM op.structure t'
-         || ' WHERE t.ecran IS NULL'
-         || '   AND NOT (' || v_folders || ' AND EXISTS (SELECT 1 FROM anon_meta.identity_plan pp'
-         || '            WHERE pp.run_id = ' || v_run || ' AND (pp.old_code = t.code OR pp.new_code = t.code)))'
-            INTO v_total, v_bad;
-         IF v_bad = 0 THEN
-            record('FREETEXT', v_obj, 'empty or masked', v_total, 0, c_pass);
+      record('FREETEXT','structure.description [no screen]','configuration excluded',NULL,NULL,c_info,
+             'Folder codes and descriptions are outside anonymization scope, even on an identity match.');
+      FOR r IN (SELECT column_name FROM anon_meta.anon_inventory WHERE rule='DERIVE' AND table_name='COMPTE_BANQUE') LOOP
+         v_obj := 'compte_banque.' || LOWER(r.column_name);
+         IF NOT object_exists('COMPTE_BANQUE',r.column_name) THEN
+            record('BANK_DETAILS',v_obj,'synthetic',NULL,NULL,c_skip,'not present on this instance');
+         ELSIF v_master='N' THEN
+            record('BANK_DETAILS',v_obj,'retained by client choice',NULL,NULL,c_disabled,
+                   'Retained for bank-statement troubleshooting; not verified as anonymized.');
          ELSE
-            record('FREETEXT', v_obj, 'empty or masked', v_total, v_bad, c_fail,
-                   'the text of folder rows survived');
-            show('FAIL', v_obj, v_bad, v_total, 'values still present');
+            expect_zero('BANK_DETAILS',v_obj,
+               'SELECT COUNT(*) FROM op.compte_banque t LEFT JOIN ('
+            || 'SELECT old_code k,new_code FROM anon_meta.identity_plan WHERE run_id=' || v_run || ' AND domain=''ACCOUNT'''
+            || ' UNION ALL SELECT new_code,new_code FROM anon_meta.identity_plan WHERE run_id=' || v_run
+            || ' AND domain=''ACCOUNT'' AND new_code<>old_code) p ON p.k=t.code WHERE t.' || r.column_name
+            || ' IS NOT NULL AND (p.new_code IS NULL OR t.' || r.column_name
+            || ' <> op.anon_engine.bank_value(p.new_code,''' || r.column_name || ''','
+            || CASE WHEN object_exists('COMPTE_BANQUE','CODE_PAYSISO') THEN 't.code_paysiso' ELSE 'NULL' END || ','
+            || CASE WHEN object_exists('COMPTE_BANQUE','CODE_BBAN') THEN 't.code_bban' ELSE 'NULL' END || '))',
+               'populated field is not the synthetic value for its account');
          END IF;
-      END IF;
+      END LOOP;
    END;
 
-   SELECT COUNT(*), COUNT(CASE WHEN status = c_fail THEN 1 END)
-     INTO v_n_check, v_n_fail
-     FROM anon_meta.verify_result WHERE part = 'FREETEXT';
-   say;
-   say('  checked ' || v_n_check || ', failed ' || v_n_fail);
+   say_checked('FREETEXT');
 
 
    -- =========================================================================
@@ -798,17 +887,6 @@ BEGIN
                         't.ecran = ''w_compte_banque''', v_obj || ' [account nodes]');
             check_owned(r.table_name, r.column_name, r.rule, 'PARTY', NULL,
                         't.ecran = ''w_tiers''', v_obj || ' [party nodes]');
-            -- A folder row named after a client: the party it is named after,
-            -- else the account.
-            IF v_trees IS NOT NULL THEN
-               check_owned(r.table_name, r.column_name, r.rule, 'PARTY', NULL, v_folders,
-                           v_obj || ' [party folders]');
-               check_owned(r.table_name, r.column_name, r.rule, 'ACCOUNT', NULL,
-                           v_folders || ' AND NOT EXISTS (SELECT 1 FROM anon_meta.identity_plan pp'
-                        || ' WHERE pp.run_id = ' || v_run || ' AND pp.domain = ''PARTY'''
-                        || ' AND (pp.old_code = t.code OR pp.new_code = t.code))',
-                           v_obj || ' [account folders]');
-            END IF;
          ELSIF r.category = 'BANK_ACCOUNT' THEN
             check_owned(r.table_name, r.column_name, r.rule, 'ACCOUNT', NULL, NULL, v_obj);
          ELSIF r.category = 'PARTY' THEN
@@ -820,15 +898,18 @@ BEGIN
 
       -- SELF_CODE never fills an empty field: no column may have fewer NULLs
       -- than it had before the run masked it.
-      FOR b IN (SELECT table_name, column_name, null_rows
-                  FROM anon_meta.field_baseline
-                 WHERE run_id = v_run
-                 ORDER BY table_name, column_name) LOOP
+      FOR b IN (SELECT b.table_name, b.column_name, b.null_rows, i.rule
+                  FROM anon_meta.field_baseline b JOIN anon_meta.anon_inventory i
+                    ON i.table_name=b.table_name AND i.column_name=b.column_name
+                 WHERE b.run_id = v_run ORDER BY b.table_name, b.column_name) LOOP
          CONTINUE WHEN NOT object_exists(b.table_name, b.column_name);
          EXECUTE IMMEDIATE 'SELECT COUNT(*) - COUNT(' || b.column_name || ') FROM op.' || b.table_name
             INTO v_total;
          v_obj := LOWER(b.table_name) || '.' || LOWER(b.column_name) || ' [empty fields kept]';
-         IF v_total < b.null_rows THEN
+         IF b.rule = 'DERIVE' AND v_total <> b.null_rows THEN
+            record('BANK_DETAILS',v_obj,'same NULL count',b.null_rows,ABS(b.null_rows-v_total),
+                   c_fail,'Synthetic bank details must preserve the populated and empty field counts.');
+         ELSIF v_total < b.null_rows THEN
             record('LABELS', v_obj, 'no empty field filled in', b.null_rows, b.null_rows - v_total,
                    c_fail, 'empty fields were filled in by the run');
             show('FAIL', v_obj, b.null_rows - v_total, b.null_rows, 'empty fields filled in');
@@ -838,11 +919,7 @@ BEGIN
       END LOOP;
    END;
 
-   SELECT COUNT(*), COUNT(CASE WHEN status = c_fail THEN 1 END)
-     INTO v_n_check, v_n_fail
-     FROM anon_meta.verify_result WHERE part = 'LABELS';
-   say;
-   say('  checked ' || v_n_check || ', failed ' || v_n_fail);
+   say_checked('LABELS');
 
 
    -- =========================================================================
@@ -889,11 +966,54 @@ BEGIN
       || 'GROUP BY table_name, old_value HAVING COUNT(*) > 1)',
          'atrace.ref_tables_modif would give EPF two translations for one identity');
 
+      -- The bank identifier codes (anon_meta.component_map). The unique index
+      -- guarantees one original per replacement; what follows is what the
+      -- index cannot say.
+      expect_zero('MAPPING', 'BIC replacements are none of the originals',
+         'SELECT COUNT(*) FROM anon_meta.component_map a JOIN anon_meta.component_map b '
+      || 'ON b.component_type = a.component_type AND b.original_value = a.anonymized_value',
+         'a BIC replacement is also an original of the same kind');
+
+      expect_zero('MAPPING', 'BIC replacements keep length and kind of character',
+         'SELECT COUNT(*) FROM anon_meta.component_map WHERE LENGTH(anonymized_value) <> LENGTH(original_value) '
+      || 'OR (component_type = ''OTHER'' '
+      || 'AND TRANSLATE(anonymized_value, ''ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'', '
+      || '''AAAAAAAAAAAAAAAAAAAAAAAAAAaaaaaaaaaaaaaaaaaaaaaaaaaa0000000000'') '
+      || '<> TRANSLATE(original_value, ''ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'', '
+      || '''AAAAAAAAAAAAAAAAAAAAAAAAAAaaaaaaaaaaaaaaaaaaaaaaaaaa0000000000''))',
+         'a BIC replacement has another length, or letters where the original has digits');
+
+      -- A whole BIC is its parts put together: the same bank, location and
+      -- branch as in every other column, the country and a branch XXX as they
+      -- were. This is what makes a bank the same everywhere.
+      expect_zero('MAPPING', 'a whole BIC is its replaced parts and its own country',
+         'SELECT COUNT(*) FROM anon_meta.component_map w'
+      || ' LEFT JOIN anon_meta.component_map b ON b.component_type = ''BANK'''
+      || '        AND b.original_value = SUBSTR(w.original_value, 1, 4)'
+      || ' LEFT JOIN anon_meta.component_map l ON l.component_type = ''LOCATION'''
+      || '        AND l.original_value = SUBSTR(w.original_value, 7, 2)'
+      || ' LEFT JOIN anon_meta.component_map r ON r.component_type = ''BRANCH'''
+      || '        AND r.original_value = SUBSTR(w.original_value, 9, 3)'
+      || ' WHERE w.component_type = ''BIC'''
+      || '   AND NVL(w.anonymized_value, ''?'') <> b.anonymized_value || SUBSTR(w.original_value, 5, 2)'
+      || '       || l.anonymized_value || CASE WHEN LENGTH(w.original_value) < 11 THEN NULL'
+      || '                                     WHEN SUBSTR(w.original_value, 9, 3) = ''XXX'' THEN ''XXX'''
+      || '                                     ELSE r.anonymized_value END',
+         'a whole BIC does not read as its bank, location and branch do elsewhere');
+
       SELECT LISTAGG(category || '=' || TO_CHAR(cnt), '  ') WITHIN GROUP (ORDER BY category)
         INTO v_by_cat
         FROM (SELECT category, COUNT(*) AS cnt FROM anon_meta.code_map GROUP BY category);
       record('MAPPING', 'mappings by category', 'informational', v_mappings, NULL, c_info, v_by_cat);
       say('  INFO     ' || v_by_cat);
+
+      SELECT LISTAGG(component_type || '=' || TO_CHAR(cnt), '  ') WITHIN GROUP (ORDER BY component_type)
+        INTO v_by_cat
+        FROM (SELECT component_type, COUNT(*) AS cnt FROM anon_meta.component_map GROUP BY component_type);
+      IF v_by_cat IS NOT NULL THEN
+         record('MAPPING', 'bank identifier code mappings', 'informational', NULL, NULL, c_info, v_by_cat);
+         say('  INFO     BIC: ' || v_by_cat);
+      END IF;
    END;
 
 
@@ -922,19 +1042,27 @@ BEGIN
                  'originals kept');
          END IF;
          IF s.desc_on = 'N' AND v_cnt > 0 THEN
-            record('SETTINGS', LOWER(s.category) || ': mask descriptions', 'on', v_cnt, v_cnt,
+            record('SETTINGS', LOWER(s.category) || ': anonymize descriptions', 'on', v_cnt, v_cnt,
                    c_disabled, n(v_cnt) || ' identit(ies) keep their original labels');
-            show('DISABLED', LOWER(s.category) || ': mask descriptions', v_cnt, NULL,
+            show('DISABLED', LOWER(s.category) || ': anonymize descriptions', v_cnt, NULL,
                  'labels kept');
          END IF;
          IF s.attr_on = 'N' AND v_cnt > 0 THEN
-            record('SETTINGS', LOWER(s.category) || ': mask attributes', 'on', v_cnt, v_cnt,
+            record('SETTINGS', LOWER(s.category) || ': anonymize attributes', 'on', v_cnt, v_cnt,
                    c_disabled, n(v_cnt) || ' identit(ies) keep their attributes and addresses');
-            show('DISABLED', LOWER(s.category) || ': mask attributes', v_cnt, NULL,
+            show('DISABLED', LOWER(s.category) || ': anonymize attributes', v_cnt, NULL,
                  'attributes kept');
          END IF;
       END LOOP;
 
+      IF v_master = 'N' THEN
+         record('SETTINGS','Master bank details','on',NULL,NULL,c_disabled,'Retained for bank-statement troubleshooting.');
+         say('  DISABLED  Master bank details retained for troubleshooting.');
+      END IF;
+      IF v_tx = 'N' THEN
+         record('SETTINGS','Transaction IBAN/RIB','on',NULL,NULL,c_disabled,'Retained for bank-statement troubleshooting.');
+         say('  DISABLED  Transaction IBAN/RIB retained for troubleshooting.');
+      END IF;
       SELECT COUNT(*) INTO v_cnt FROM anon_meta.verify_result WHERE part = 'SETTINGS';
       IF v_cnt = 0 THEN
          record('SETTINGS', 'every protection switched on', 'on', NULL, 0, c_pass);

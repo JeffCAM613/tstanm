@@ -113,8 +113,8 @@ function show_work_table(dry,   head, rowsHead) {
     out(head, "White")
     work_row("Free text emptied", FREE_COLUMNS, FREE_ROWS, "-", FREE_MS, dry)
     work_row("Identifiers renamed", IDS_COLUMNS, IDS_ROWS, fmt_count(IDS_X), IDS_MS, dry)
-    work_row("Labels masked", LABELS_COLUMNS, LABELS_ROWS, "-", LABELS_MS, dry)
-    work_row("Attributes masked", ATTRS_COLUMNS, ATTRS_ROWS, "-", ATTRS_MS, dry)
+    work_row("Labels anonymized", LABELS_COLUMNS, LABELS_ROWS, "-", LABELS_MS, dry)
+    work_row("Attributes anonymized", ATTRS_COLUMNS, ATTRS_ROWS, "-", ATTRS_MS, dry)
     if (REVIEW_ROWS > 0) {
         head = "   " pad_right("Left as they are, for review", 30) pad_left(REVIEW_COLUMNS, 7) pad_left(fmt_count(REVIEW_ROWS), 17) pad_left("-", 13)
         if (!dry) head = head pad_left("-", 9)
@@ -277,8 +277,10 @@ function show_done_end(   seconds, i, note, color) {
             }
             color = ""
             if (VP_FAILED[i] > 0) color = "Red"; else if (VP_REVIEW[i] > 0) color = "Yellow"
+            note = ""
+            if (VP_OFF[i] > 0) note = "   " fmt_count(VP_OFF[i]) " kept as they are"
             out("   " pad_right(VP_NAME[i], 30) pad_left(fmt_count(VP_CHECKED[i]), 8) pad_left(fmt_count(VP_FAILED[i]), 9) \
-                pad_left(fmt_count(VP_REVIEW[i]), 13), color)
+                pad_left(fmt_count(VP_REVIEW[i]), 13) note, color)
         }
     }
     show_unclassified(0)

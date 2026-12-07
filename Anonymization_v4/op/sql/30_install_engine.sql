@@ -39,14 +39,19 @@
 -- codes as well (a BBAN, a condition code) and is not read for them.
 --
 -- THE STRUCTURE TREE, tree by tree. A node is renamed by its screen - an
--- account node, a party node - or, with no screen, when it is a folder row of
--- a tree listed by [folders: ...] on structure.code and its code is a client
--- identifier (the party's translation first, else the account's). Any other
+-- account node or party node. A no-screen folder, even one named for an
+-- identity, is configuration: its code and description stay unchanged. Any other
 -- node keeps its code. A child's pere takes exactly what its parent node in
 -- the SAME tree became (anon_meta.node_lookup). A pere with no parent node in
 -- the child's tree - none in the data this was built on - takes the
 -- translation of the one domain its text belongs to, and is left for review
 -- when it is both.
+--
+-- BANK IDENTIFIER CODES (CODE rows of category BIC, BIC_BANK, BIC_LOCATION,
+-- BIC_BRANCH) are no identity of the plan. plan_bic gives each bank, location
+-- and branch code of the data one replacement of the same shape, records it in
+-- anon_meta.component_map, and the same bank is the same replacement in every
+-- column. The country of a BIC and a branch XXX are kept. Always on.
 --
 -- WATCHING A RUN. The engine's own lines (DBMS_OUTPUT) appear only when a
 -- call ends, so a run also writes, as it goes and in autonomous transactions:
@@ -94,6 +99,17 @@ CREATE OR REPLACE PACKAGE op.anon_engine AS
    -- refuses to start rather than skip it.
    c_mask_text CONSTANT VARCHAR2(30) := 'ANONYMIZED';
 
+   -- A NOT NULL text column that is part of a unique key cannot take one marker
+   -- for every row (ORA-00001 on the second one). It takes the row's own id
+   -- instead - unique, and as opaque as the marker. Only on a column wide enough
+   -- for it (an extended ROWID is 18 characters); a narrower one keeps the marker.
+   FUNCTION in_unique_key(p_table VARCHAR2, p_column VARCHAR2) RETURN BOOLEAN;
+
+   -- The name of an inventory row in the log and the report: table.column, and
+   -- which row it is when the column carries several, each with its own scope.
+   FUNCTION row_label(p_table IN VARCHAR2, p_column IN VARCHAR2, p_rule IN VARCHAR2,
+                      p_category IN VARCHAR2) RETURN VARCHAR2;
+
    -- Set the run parameters. Each switch is y or n (also yes/no, true/false,
    -- 1/0, o/n); anything else is an error rather than a silent "no". A switch
    -- left NULL takes its default: every masking switch defaults to y.
@@ -121,7 +137,13 @@ CREATE OR REPLACE PACKAGE op.anon_engine AS
       p_bank_account_attr      IN VARCHAR2 DEFAULT 'Y',
       p_parallel_degree        IN VARCHAR2 DEFAULT '4',
       p_fail_on_missing        IN VARCHAR2 DEFAULT 'N',
-      p_approve_structure_only IN VARCHAR2 DEFAULT 'Y');
+      p_approve_structure_only IN VARCHAR2 DEFAULT 'Y',
+      p_mask_master_details    IN VARCHAR2 DEFAULT NULL,
+      p_mask_tx_details        IN VARCHAR2 DEFAULT NULL);
+
+   FUNCTION bank_group(p_table VARCHAR2, p_column VARCHAR2) RETURN VARCHAR2 DETERMINISTIC;
+   FUNCTION bank_value(p_id VARCHAR2, p_column VARCHAR2, p_country VARCHAR2, p_layout VARCHAR2 DEFAULT NULL)
+      RETURN VARCHAR2 DETERMINISTIC;
 
    PROCEDURE start_run;
 
@@ -180,12 +202,30 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
    TYPE t_names IS TABLE OF VARCHAR2(30);
    TYPE t_flags IS TABLE OF VARCHAR2(1) INDEX BY VARCHAR2(30);
 
+   -- The width an extended ROWID, written as text, needs.
+   c_row_id_width CONSTANT PLS_INTEGER := 18;
+
+   -- A bank identifier code (BIC): bank 4 letters or digits (ISO 9362:2014), country
+   -- 2 letters, location 2 letters or digits, and an optional branch of 3. The
+   -- letters are listed rather than ranged: a range follows the session's sort order.
+   c_bic_shape CONSTANT VARCHAR2(200) :=
+      '^[ABCDEFGHIJKLMNOPQRSTUVWXYZ0-9]{4}[ABCDEFGHIJKLMNOPQRSTUVWXYZ]{2}[ABCDEFGHIJKLMNOPQRSTUVWXYZ0-9]{2}([ABCDEFGHIJKLMNOPQRSTUVWXYZ0-9]{3})?$';
+   -- A column whose value holds no letter or digit (a dash, a dot) has no
+   -- bank in it: it is left as it is.
+   c_has_alnum CONSTANT VARCHAR2(30) := '[A-Za-z0-9]';
+   -- A primary office. Kept, as the legacy anonymization keeps it.
+   c_bic_primary CONSTANT VARCHAR2(3) := 'XXX';
+
+   TYPE t_bic_map IS TABLE OF VARCHAR2(80) INDEX BY VARCHAR2(1000);
+
    g_run_id                 NUMBER;
    g_mode                   VARCHAR2(10) := 'DRYRUN';
    g_dry_run                BOOLEAN      := TRUE;
    g_parallel_degree        PLS_INTEGER  := 4;
    g_fail_on_missing        BOOLEAN      := FALSE;
    g_approve_structure_only BOOLEAN      := TRUE;
+   g_mask_master            VARCHAR2(1);
+   g_mask_tx                VARCHAR2(1);
 
    -- The three switches of each category: 'Y' or 'N'.
    g_id   t_flags;
@@ -525,52 +565,137 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
    END column_type;
 
 
-   -- The trees whose folder rows are named after clients, as ',Entite,Compte,'
-   -- - from [folders: ...] on structure.code. NULL when there are none.
-   FUNCTION folder_trees RETURN VARCHAR2 IS
-      v_trees VARCHAR2(1000);
+   FUNCTION in_unique_key(p_table VARCHAR2, p_column VARCHAR2) RETURN BOOLEAN IS
+      v_count PLS_INTEGER;
    BEGIN
-      SELECT MAX(folder_trees) INTO v_trees
+      SELECT COUNT(*) INTO v_count
+        FROM all_ind_columns c
+        JOIN all_indexes i ON i.owner = c.index_owner AND i.index_name = c.index_name
+       WHERE c.table_owner = 'OP' AND c.table_name = UPPER(p_table)
+         AND c.column_name = UPPER(p_column) AND i.uniqueness = 'UNIQUE';
+      RETURN v_count > 0;
+   END in_unique_key;
+
+
+   -- The name of an inventory row in the log: table.column, and which row it is
+   -- when the column carries several (each with a scope of its own).
+   FUNCTION row_label(p_table IN VARCHAR2, p_column IN VARCHAR2, p_rule IN VARCHAR2,
+                      p_category IN VARCHAR2) RETURN VARCHAR2 IS
+      v_n PLS_INTEGER;
+   BEGIN
+      SELECT COUNT(*) INTO v_n
         FROM anon_meta.anon_inventory
-       WHERE table_name = 'STRUCTURE' AND column_name = 'CODE';
-      RETURN v_trees;
-   END folder_trees;
+       WHERE table_name = UPPER(p_table) AND column_name = UPPER(p_column);
+      RETURN LOWER(p_table || '.' || p_column)
+          || CASE WHEN v_n > 1
+                  THEN ' [' || CASE WHEN p_rule = 'NULL_OUT' THEN 'free text'
+                                    ELSE LOWER(p_category) END || ' rows]'
+             END;
+   END row_label;
 
 
-   -- A structure row (alias t) is a folder row of a folder tree. The tree
-   -- names were limited to letters, digits, _ - and spaces when they were
-   -- read, so they can be written into a statement as they are.
-   FUNCTION folder_predicate RETURN VARCHAR2 IS
-      v_trees VARCHAR2(1000) := folder_trees;
+   FUNCTION bank_group(p_table VARCHAR2, p_column VARCHAR2) RETURN VARCHAR2 DETERMINISTIC IS
    BEGIN
-      IF v_trees IS NULL THEN
-         RETURN '1 = 0';
+      IF p_table = 'COMPTE_BANQUE' AND p_column IN ('CODE_BBAN', 'NUMERO_BANQUE', 'NUMERO_GUICHET',
+              'NUMERO_COMPTE', 'NUMERO_CLE', 'CLE_IBAN', 'SWIFT_TAG25') THEN RETURN 'MASTER'; END IF;
+      IF p_table IN ('HISTO_OPERATION', 'IMPORT_OPERATION') AND p_column IN ('TIERS_IBAN_PAYS',
+              'TIERS_IBAN_CLE', 'TIERS_IBAN_COMPTE', 'TIERS_RIB_BANQUE', 'TIERS_RIB_GUICHET',
+              'TIERS_RIB_COMPTE', 'TIERS_RIB_CLE') THEN RETURN 'TRANSACTION'; END IF;
+      -- The account numbers of bank statements (IRC_*) and of payment files
+      -- staged in SPEC_* are copies of what the bank sent: the same choice as
+      -- the counterparty IBAN/RIB of a transaction.
+      IF (p_table = 'IRC_MESSAGE' AND p_column = 'ACCOUNT_SWIFT')
+         OR (p_table = 'IRC_STATEMENT' AND p_column = 'ACCOUNT_SWIFT')
+         OR (p_table = 'SPEC_REGLEMENT' AND p_column IN ('CPTY_BBAN', 'CPTY_CLE_IBAN', 'ENT_BBAN', 'ENT_CLE_IBAN'))
+         OR (p_table = 'SPEC_AFB320_CSV' AND p_column IN ('CPTY_BBAN', 'CPTY_CLE_IBAN'))
+         OR (p_table = 'SPEC_AFB160_CSV' AND p_column IN ('ENT_BBAN', 'CPTY_BBAN'))
+         OR (p_table = 'SPEC_REGLEMENT_AFB160' AND p_column IN ('NUMERO_GUICHET_DO', 'NUMERO_COMPTE_DO',
+              'NUMERO_BANQUE_DO', 'NUM_GUICHET_BENEF', 'NUM_COMPTE_BENEF', 'NUM_BANQUE_BENEF'))
+         OR (p_table = 'SPEC_REGLEMENT_AFB320' AND p_column IN ('ID_CPT_DEBIT3', 'ID_CPT_BENEF4'))
+      THEN RETURN 'TRANSACTION'; END IF;
+      RETURN NULL;
+   END bank_group;
+
+   FUNCTION detail_off(p_table VARCHAR2, p_column VARCHAR2) RETURN BOOLEAN IS
+      v_group VARCHAR2(12) := bank_group(p_table, p_column);
+   BEGIN
+      RETURN (v_group = 'MASTER' AND g_mask_master = 'N')
+          OR (v_group = 'TRANSACTION' AND g_mask_tx = 'N');
+   END detail_off;
+
+   FUNCTION bank_value(p_id VARCHAR2, p_column VARCHAR2, p_country VARCHAR2, p_layout VARCHAR2 DEFAULT NULL)
+      RETURN VARCHAR2 DETERMINISTIC IS
+      v_seq     VARCHAR2(7);
+      v_rib     VARCHAR2(23);
+      v_country VARCHAR2(100) := UPPER(TRIM(p_country));
+      v_bban    VARCHAR2(4000);
+      v_char    VARCHAR2(4);
+      v_class   PLS_INTEGER;
+      v_rank    NUMBER;
+      v_base    PLS_INTEGER;
+      v_mod     PLS_INTEGER := 0;
+      v_input   VARCHAR2(4010);
+   BEGIN
+      IF p_id IS NULL OR NOT REGEXP_LIKE(p_id, '^CB_[0-9]{7}$', 'c') THEN
+         RAISE_APPLICATION_ERROR(-20014, 'Account details require a planned CB_ translation.');
       END IF;
-      RETURN 't.ecran IS NULL AND INSTR(''' || v_trees || ''', '','' || t.structure || '','') > 0';
-   END folder_predicate;
-
-
-   -- The rows of a column that hold identifiers - [only-where: ...] - as a
-   -- condition on alias t. NULL: every row.
-   FUNCTION row_scope_of(p_table IN VARCHAR2, p_column IN VARCHAR2) RETURN VARCHAR2 IS
-      v_scope VARCHAR2(1000);
-   BEGIN
-      SELECT MAX(row_scope) INTO v_scope
-        FROM anon_meta.anon_inventory
-       WHERE table_name = UPPER(p_table) AND column_name = UPPER(p_column);
-      RETURN v_scope;
-   END row_scope_of;
-
-
-   -- The column a MIXED column's groups are read from - [group: ...].
-   FUNCTION group_of(p_table IN VARCHAR2, p_column IN VARCHAR2) RETURN VARCHAR2 IS
-      v_group VARCHAR2(128);
-   BEGIN
-      SELECT MAX(group_by) INTO v_group
-        FROM anon_meta.anon_inventory
-       WHERE table_name = UPPER(p_table) AND column_name = UPPER(p_column);
-      RETURN v_group;
-   END group_of;
+      v_seq := SUBSTR(p_id, 4);
+      v_rib := '99' || SUBSTR(v_seq,1,3) || '9' || SUBSTR(v_seq,4,4) || LPAD(v_seq,11,'0');
+      v_rib := v_rib || TO_CHAR(97 - MOD(TO_NUMBER(v_rib || '00'),97),'FM00');
+      v_bban := v_rib;
+      -- Encode the account sequence, not the original account number. Only the
+      -- layout influences the foreign BBAN; applying this again gives the same value.
+      IF p_column IN ('CODE_BBAN','CLE_IBAN') AND NVL(v_country,'?') <> 'FR'
+         AND p_layout IS NOT NULL AND NOT REGEXP_LIKE(p_layout,'^[0-9]{23}$','c') THEN
+         v_rank := TO_NUMBER(v_seq);
+         v_bban := NULL;
+         FOR i IN REVERSE 1..LENGTH(p_layout) LOOP
+            v_char := SUBSTR(p_layout,i,1);
+            IF REGEXP_LIKE(v_char,'^[a-zA-Z]$','c') THEN
+               v_class := CASE WHEN REGEXP_LIKE(v_char,'^[a-z]$','c') THEN ASCII('a') ELSE ASCII('A') END;
+               v_base := 26;
+            ELSIF v_char IN (' ', '-', '/', '.') THEN
+               v_bban := v_char || v_bban;
+               CONTINUE;
+            ELSE
+               v_class := ASCII('0');
+               v_base := 10;
+            END IF;
+            v_bban := CHR(v_class + MOD(v_rank + MOD(i*7,v_base),v_base)) || v_bban;
+            v_rank := TRUNC(v_rank/v_base);
+         END LOOP;
+         -- A very short or separator-only layout cannot encode this ID.
+         IF v_rank > 0 OR NOT REGEXP_LIKE(v_bban,'[0-9A-Za-z]','c') THEN v_bban := v_rib; END IF;
+      END IF;
+      CASE p_column
+         WHEN 'NUMERO_BANQUE'  THEN RETURN SUBSTR(v_rib,1,5);
+         WHEN 'NUMERO_GUICHET' THEN RETURN SUBSTR(v_rib,6,5);
+         WHEN 'NUMERO_COMPTE'  THEN RETURN SUBSTR(v_rib,11,11);
+         WHEN 'NUMERO_CLE'     THEN RETURN SUBSTR(v_rib,22,2);
+         WHEN 'CODE_BBAN'      THEN RETURN v_bban;
+         WHEN 'CLE_IBAN' THEN
+            -- An account with no real two-letter country (blank, or a placeholder
+            -- such as '..' or '__') has no valid IBAN to keep valid. Its check
+            -- digits are computed for the private-use country ZZ: still a
+            -- deterministic two-digit value of the account's own replacement,
+            -- and the run is not stopped by one account in the client's data.
+            IF v_country IS NULL OR NOT REGEXP_LIKE(v_country,'^[A-Z]{2}$','c') THEN
+               v_country := 'ZZ';
+            END IF;
+            -- ISO 13616: process digits incrementally (the expanded IBAN can exceed 38 digits).
+            v_input := REGEXP_REPLACE(UPPER(v_bban),'[^A-Z0-9]') || v_country || '00';
+            FOR i IN 1..LENGTH(v_input) LOOP
+               v_char := SUBSTR(v_input,i,1);
+               IF v_char BETWEEN '0' AND '9' THEN
+                  v_mod := MOD(v_mod*10 + TO_NUMBER(v_char),97);
+               ELSE
+                  v_mod := MOD(v_mod*100 + ASCII(v_char)-ASCII('A')+10,97);
+               END IF;
+            END LOOP;
+            RETURN TO_CHAR(98-v_mod,'FM00');
+         ELSE RAISE_APPLICATION_ERROR(-20014, 'Not a derived bank-account field.');
+      END CASE;
+   END bank_value;
 
 
    -- PARALLEL hint, but only where it pays. Missing statistics are treated as
@@ -633,7 +758,8 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
 
 
    -- Width of the widest replacement a rule with this inventory category can
-   -- write. A party column holds E_/P_/T_/X_ values, an account column CB_.
+   -- write. A party column holds E_/P_/T_/X_ values, an account column CB_. A
+   -- BIC replacement has the length of the value it replaces: it always fits.
    FUNCTION needed_width(p_category IN VARCHAR2) RETURN PLS_INTEGER IS
       v_party   PLS_INTEGER := GREATEST(LENGTH(c_prefix_entity), LENGTH(c_prefix_portfolio),
                                         LENGTH(c_prefix_counterparty), LENGTH(c_prefix_unclassified))
@@ -641,6 +767,7 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
       v_account PLS_INTEGER := LENGTH(c_prefix_bank_account) + c_code_digits;
    BEGIN
       RETURN CASE
+                WHEN p_category LIKE 'BIC%' THEN 0
                 WHEN p_category = 'BANK_ACCOUNT' THEN v_account
                 WHEN p_category IN ('PARTY', 'ENTITY', 'PORTFOLIO', 'COUNTERPARTY',
                                     'UNCLASSIFIED_PARTY') THEN v_party
@@ -672,7 +799,9 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
       p_bank_account_attr      IN VARCHAR2 DEFAULT 'Y',
       p_parallel_degree        IN VARCHAR2 DEFAULT '4',
       p_fail_on_missing        IN VARCHAR2 DEFAULT 'N',
-      p_approve_structure_only IN VARCHAR2 DEFAULT 'Y')
+      p_approve_structure_only IN VARCHAR2 DEFAULT 'Y',
+      p_mask_master_details    IN VARCHAR2 DEFAULT NULL,
+      p_mask_tx_details        IN VARCHAR2 DEFAULT NULL)
    IS
       -- A value that is neither yes nor no is an error, not a quiet "no". A
       -- typo in a masking switch must not turn the masking off.
@@ -729,6 +858,11 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
       -- row is a bank account by default.
       g_approve_structure_only := flag(p_approve_structure_only,
                                        'APPROVE_STRUCTURE_ONLY_ACCOUNTS', 'Y') = 'Y';
+      g_mask_master := flag(p_mask_master_details, 'MASK_BANK_ACCOUNT_DETAILS', NULL);
+      g_mask_tx     := flag(p_mask_tx_details, 'MASK_TRANSACTION_BANK_DETAILS', NULL);
+      IF g_mask_master IS NULL OR g_mask_tx IS NULL THEN
+         RAISE_APPLICATION_ERROR(-20014, 'Both bank identifier choices are required (y/n).');
+      END IF;
    END configure;
 
 
@@ -765,7 +899,9 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
                || '","parallel":'       || g_parallel_degree
                || ',"fail_on_missing":"' || CASE WHEN g_fail_on_missing THEN 'Y' ELSE 'N' END
                || '","approve_structure_only_accounts":"'
-               || CASE WHEN g_approve_structure_only THEN 'Y' ELSE 'N' END || '"}';
+               || CASE WHEN g_approve_structure_only THEN 'Y' ELSE 'N' END
+               || '","mask_bank_account_details":"' || g_mask_master
+               || '","mask_transaction_bank_details":"' || g_mask_tx || '"}';
 
       INSERT INTO anon_meta.anon_run (run_id, run_mode, status, db_name, os_user, config_json, tool_version)
       VALUES (g_run_id, g_mode, 'RUNNING',
@@ -816,7 +952,7 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
       FOR i IN 1 .. v_cats.COUNT LOOP
          IF g_id(v_cats(i)) = 'N' AND (g_desc(v_cats(i)) = 'Y' OR g_attr(v_cats(i)) = 'Y') THEN
             say('  NOTE  ANONYMIZE_' || v_cats(i) || '=n switches off ONLY the renaming of');
-            say('        identifiers. Its descriptions and attributes are still masked, because');
+            say('        identifiers. Its descriptions and attributes are still anonymized, because');
             say('        their own switches are y. To leave everything of this category');
             say('        untouched, set all three switches to n.');
             say('');
@@ -878,6 +1014,8 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
       v_too_narrow     PLS_INTEGER := 0;
       v_wrong_type     PLS_INTEGER := 0;
       v_unmaskable     PLS_INTEGER := 0;
+      v_derive_bad     PLS_INTEGER := 0;
+      v_no_country     PLS_INTEGER := 0;
       v_masked         PLS_INTEGER := 0;
       v_bad_scope      PLS_INTEGER := 0;
       v_ok             PLS_INTEGER := 0;
@@ -908,11 +1046,11 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
       -- column someone decided holds client data. A control
       -- field that must not be touched is left OUT of the inventory, where the
       -- decision is visible - not guessed from its width.
-      FOR r IN (SELECT table_name, column_name, rule, category
+      FOR r IN (SELECT table_name, column_name, rule, category, row_scope, pipe_domain
                   FROM anon_meta.anon_inventory
                  ORDER BY seq) LOOP
 
-         v_object := LOWER(r.table_name) || '.' || LOWER(r.column_name);
+         v_object := row_label(r.table_name, r.column_name, r.rule, r.category);
 
          IF NOT table_exists(r.table_name) THEN
             v_missing_table := v_missing_table + 1;
@@ -931,13 +1069,50 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
             AND table_name  = UPPER(r.table_name)
             AND column_name = UPPER(r.column_name);
 
-         IF r.rule IN ('CODE', 'DESCRIPTION', 'SELF_CODE') THEN
+         IF detail_off(r.table_name, r.column_name) THEN
+            CONTINUE;
+         ELSIF r.rule = 'DERIVE' THEN
+            v_needed := CASE r.column_name WHEN 'CODE_BBAN' THEN 23 WHEN 'NUMERO_COMPTE' THEN 11
+                          WHEN 'NUMERO_GUICHET' THEN 5 WHEN 'NUMERO_BANQUE' THEN 5 ELSE 2 END;
+            IF v_type NOT IN ('VARCHAR2','CHAR','NVARCHAR2','NCHAR') OR v_width < v_needed THEN
+               v_derive_bad := v_derive_bad + 1;
+               note(v_unfit, v_object || ' (synthetic bank details do not fit)');
+               log_step('PREFLIGHT', v_object, r.rule, 'ERROR', NULL, NULL, 'synthetic bank details do not fit');
+            ELSE
+               v_ok := v_ok + 1;
+               IF r.column_name = 'CLE_IBAN' THEN
+                  -- Not a reason to stop: bank_value gives such an account a key
+                  -- computed for the placeholder country ZZ. Counted, and said.
+                  DECLARE
+                     v_count NUMBER;
+                     v_sql VARCHAR2(1000) := 'SELECT COUNT(*) FROM op.compte_banque WHERE cle_iban IS NOT NULL';
+                  BEGIN
+                     IF column_exists('COMPTE_BANQUE','CODE_PAYSISO') THEN
+                        v_sql := v_sql || ' AND (TRIM(code_paysiso) IS NULL OR NOT REGEXP_LIKE(UPPER(TRIM(code_paysiso)), ''^[A-Z]{2}$'', ''c''))';
+                     END IF;
+                     EXECUTE IMMEDIATE v_sql INTO v_count;
+                     IF v_count > 0 THEN
+                        v_no_country := v_count;
+                        log_step('PREFLIGHT', v_object, r.rule, 'OK', NULL, NULL,
+                                 v_count || ' account(s) have IBAN check digits and no valid two-letter country: '
+                              || 'their check digits are computed for the placeholder country ZZ. No originals are printed.');
+                     END IF;
+                  END;
+               END IF;
+            END IF;
+         ELSIF r.rule IN ('CODE', 'DESCRIPTION', 'SELF_CODE') THEN
             -- A column that receives a generated identifier has to be able to
             -- hold one: character typed, and wide enough for the widest value
             -- its domain can produce. Checked here so that a mismatch stops
             -- the run before anything changes, not with ORA-12899 or
             -- ORA-01722 partway through it.
             v_needed := needed_width(r.category);
+
+            -- A value joined by | holds the replacement of each part.
+            IF r.rule = 'CODE' AND r.pipe_domain IS NOT NULL THEN
+               v_needed := v_needed + 1 + needed_width(CASE r.pipe_domain WHEN 'ACCOUNT' THEN 'BANK_ACCOUNT'
+                                                                          ELSE 'PARTY' END);
+            END IF;
 
             -- DESCRIPTION and SELF_CODE find their owner through the table's
             -- code column, so an older schema without one cannot support them.
@@ -979,35 +1154,43 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
                v_unmaskable := v_unmaskable + 1;
                note(v_unfit, v_object || ' (NOT NULL ' || v_type || ')');
                log_step('PREFLIGHT', v_object, r.rule, 'ERROR', NULL, NULL,
-                        'NOT NULL ' || v_type || ' - it can be neither emptied nor masked. Remove it '
+                        'NOT NULL ' || v_type || ' - it can be neither emptied nor anonymized. Remove it '
                      || 'from the inventory with a recorded decision, or change the schema.');
-               say('    NO MASK     ' || v_object || '  (NOT NULL ' || v_type || ')');
+               say('    NOT TEXT    ' || v_object || '  (NOT NULL ' || v_type || ')');
             ELSE
                IF v_nullable = 'N' THEN
                   v_masked := v_masked + 1;
-                  note(v_masked_names, v_object);
-                  log_step('PREFLIGHT', v_object, r.rule, 'OK', NULL, NULL,
-                           'NOT NULL - overwritten with ''' || SUBSTR(c_mask_text, 1, v_width)
-                        || ''' instead of emptied');
+                  IF in_unique_key(r.table_name, r.column_name) AND v_width >= c_row_id_width THEN
+                     note(v_masked_names, v_object || ' (unique key: the row''s own id)');
+                     log_step('PREFLIGHT', v_object, r.rule, 'OK', NULL, NULL,
+                              'NOT NULL and part of a unique key - overwritten with the row''s own id '
+                           || 'instead of emptied');
+                  ELSE
+                     note(v_masked_names, v_object);
+                     log_step('PREFLIGHT', v_object, r.rule, 'OK', NULL, NULL,
+                              'NOT NULL - overwritten with ''' || SUBSTR(c_mask_text, 1, v_width)
+                           || ''' instead of emptied');
+                  END IF;
                END IF;
                v_ok := v_ok + 1;
             END IF;
          END IF;
 
-         -- [only-where: ...] names a table and columns of its own. Tried here,
-         -- once, so that a name that does not exist on this instance stops the
-         -- run before anything changes rather than partway through.
-         IF r.rule = 'CODE' AND row_scope_of(r.table_name, r.column_name) IS NOT NULL THEN
+         -- [only-where: ...] names a table and columns of its own, and
+         -- [only-if: ...] a column. Tried here, once, so that a name that does
+         -- not exist on this instance stops the run before anything changes
+         -- rather than partway through.
+         IF r.rule IN ('CODE', 'NULL_OUT') AND r.row_scope IS NOT NULL THEN
             BEGIN
                EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM op.' || r.table_name || ' t WHERE '
-                              || row_scope_of(r.table_name, r.column_name) || ' AND ROWNUM = 1'
+                              || r.row_scope || ' AND ROWNUM = 1'
                   INTO v_needed;
             EXCEPTION
                WHEN OTHERS THEN
                   v_bad_scope := v_bad_scope + 1;
-                  note(v_unfit, v_object || ' ([only-where: ...] cannot be applied)');
+                  note(v_unfit, v_object || ' (scope cannot be applied)');
                   log_step('PREFLIGHT', v_object, r.rule, 'ERROR', NULL, NULL,
-                           'its [only-where: ...] cannot be applied here: ' || SQLERRM);
+                           'its [only-where: ...] or [only-if: ...] cannot be applied here: ' || SQLERRM);
                   say('    NO SCOPE    ' || v_object || '  (' || SQLERRM || ')');
             END;
          END IF;
@@ -1018,17 +1201,17 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
       say('    missing columns ... ' || v_missing_column);
       say('    too narrow ........ ' || v_too_narrow);
       say('    wrong type ........ ' || v_wrong_type);
-      say('    cannot be masked .. ' || v_unmaskable);
+      say('    cannot be emptied . ' || (v_unmaskable + v_derive_bad));
       IF v_bad_scope > 0 THEN
-         say('    scope invalid ..... ' || v_bad_scope || '   ([only-where: ...] cannot be applied)');
+         say('    scope invalid ..... ' || v_bad_scope || '   ([only-where: ...] or [only-if: ...] cannot be applied)');
       END IF;
       say('');
 
-      g_blocking := g_blocking + v_too_narrow + v_wrong_type + v_unmaskable + v_bad_scope;
+      g_blocking := g_blocking + v_too_narrow + v_wrong_type + v_unmaskable + v_derive_bad + v_bad_scope;
       p_missing  := v_missing_table + v_missing_column;
 
       -- The checks. Column names only.
-      IF v_too_narrow + v_wrong_type + v_unmaskable + v_bad_scope = 0 THEN
+      IF v_too_narrow + v_wrong_type + v_unmaskable + v_derive_bad + v_bad_scope = 0 THEN
          record_check(5, 'REPLACEMENTS_FIT', 'Replacements fit their columns', 'REQUIRED', 'MET', 'ok',
                       counted(v_ok, 'column', 'columns') || ' checked; the widest replacement has '
                    || needed_width('MIXED') || ' characters');
@@ -1037,7 +1220,8 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
               CASE WHEN v_too_narrow > 0 THEN counted(v_too_narrow, 'column too narrow', 'columns too narrow') || ', ' END
            || CASE WHEN v_wrong_type > 0 THEN counted(v_wrong_type, 'column not of a character type', 'columns not of a character type') || ', ' END
            || CASE WHEN v_unmaskable > 0 THEN counted(v_unmaskable, 'NOT NULL free-text column that is not text', 'NOT NULL free-text columns that are not text') || ', ' END
-           || CASE WHEN v_bad_scope  > 0 THEN counted(v_bad_scope, '[only-where: ...] that cannot be applied', '[only-where: ...] that cannot be applied') || ', ' END,
+           || CASE WHEN v_derive_bad > 0 THEN counted(v_derive_bad, 'bank-detail column that cannot hold its synthetic values', 'bank-detail columns that cannot hold their synthetic values') || ', ' END
+           || CASE WHEN v_bad_scope  > 0 THEN counted(v_bad_scope, 'scope that cannot be applied', 'scopes that cannot be applied') || ', ' END,
               ', ');
          record_check(5, 'REPLACEMENTS_FIT', 'Replacements fit their columns', 'REQUIRED', 'NOT_MET', 'NOT MET',
                       v_measure || ': ' || v_unfit,
@@ -1083,6 +1267,15 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
                          v_measure || ' They are skipped (FAIL_ON_MISSING_OBJECT=n).');
          END IF;
       END IF;
+
+      -- Recorded only when there are such accounts: a note, never a reason to stop.
+      IF v_no_country > 0 THEN
+         record_check(9, 'IBAN_KEY_NO_COUNTRY', 'Accounts with no valid country', 'INFO', 'NOTE',
+                      counted(v_no_country, 'account', 'accounts'),
+                      counted(v_no_country, 'account has', 'accounts have')
+                   || ' IBAN check digits but no valid two-letter country (blank, or a placeholder such as .. or __): '
+                   || 'their check digits are computed for the placeholder country ZZ.');
+      END IF;
    END check_inventory;
 
 
@@ -1116,7 +1309,7 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
           OR run_id <> NVL((SELECT MAX(run_id) FROM anon_meta.anon_run
                              WHERE run_mode = 'EXECUTE' AND status = 'COMPLETED'), -1);
 
-      FOR r IN (SELECT table_name, column_name, category, row_scope
+      FOR r IN (SELECT table_name, column_name, category, row_scope, pipe_domain
                   FROM anon_meta.anon_inventory
                  WHERE rule = 'CODE' AND category IN ('PARTY', 'BANK_ACCOUNT') AND harvest = 'Y'
                  ORDER BY seq) LOOP
@@ -1153,6 +1346,9 @@ CREATE OR REPLACE PACKAGE BODY op.anon_engine AS
          || '  WHERE TRIM(' || v_col || ') IS NOT NULL'
          || '    AND LENGTH(' || v_col || ') <= :width'
          || CASE WHEN r.row_scope IS NOT NULL THEN ' AND ' || r.row_scope END
+         -- A value joined by | holds two codes: it is not the code of a deleted
+         -- master, and its parts are not read for one.
+         || CASE WHEN r.pipe_domain IS NOT NULL THEN ' AND INSTR(' || v_col || ', ''|'') = 0' END
          || v_known
          || '    AND NOT EXISTS (SELECT 1 FROM anon_meta.identity_inventory i'
          || '                     WHERE i.domain = :domain2 AND i.old_code = ' || v_col || ')'
@@ -1470,7 +1666,8 @@ SELECT :run_id, domain, k,
             AND category = v_cat
             AND map_category IS NULL
             AND map_status IS NULL
-            AND (id_on = 'Y' OR desc_on = 'Y' OR attr_on = 'Y');
+            AND (id_on = 'Y' OR desc_on = 'Y' OR attr_on = 'Y'
+                 OR (category = 'BANK_ACCOUNT' AND has_master = 'Y' AND g_mask_master = 'Y'));
 
          IF v_need > 0 THEN
             SELECT NVL(MAX(TO_NUMBER(SUBSTR(new_code, LENGTH(v_prefix) + 1))), 0)
@@ -1495,7 +1692,8 @@ SELECT :run_id, domain, k,
                          AND category = v_cat
                          AND map_category IS NULL
                          AND map_status IS NULL
-                         AND (id_on = 'Y' OR desc_on = 'Y' OR attr_on = 'Y')) s
+                         AND (id_on = 'Y' OR desc_on = 'Y' OR attr_on = 'Y'
+                              OR (category = 'BANK_ACCOUNT' AND has_master = 'Y' AND g_mask_master = 'Y'))) s
                   ON (p.run_id = g_run_id AND p.domain = s.domain AND p.old_code = s.old_code)
                 WHEN MATCHED THEN UPDATE SET
                      p.map_category = v_cat,
@@ -1687,7 +1885,8 @@ SELECT :run_id, domain, k,
       SELECT COUNT(*) INTO v_unowned
         FROM anon_meta.identity_plan
        WHERE run_id = g_run_id
-         AND (id_on = 'Y' OR desc_on = 'Y' OR attr_on = 'Y')
+         AND (id_on = 'Y' OR desc_on = 'Y' OR attr_on = 'Y'
+              OR (category = 'BANK_ACCOUNT' AND has_master = 'Y' AND g_mask_master = 'Y'))
          AND (   new_code IS NULL
               OR (domain = 'ACCOUNT' AND map_category <> 'BANK_ACCOUNT')
               OR (domain = 'PARTY'   AND map_category NOT IN ('ENTITY', 'PORTFOLIO',
@@ -1862,23 +2061,22 @@ SELECT :run_id, domain, k,
          say('');
       END IF;
 
-      -- Nodes on other screens, and folder rows of trees not in [folders: ...],
+      -- Nodes on other screens, and folder rows in every tree,
       -- keep their code even when it is also a client identifier: a screen
       -- other than w_tiers and w_compte_banque is not a party or an account.
       EXECUTE IMMEDIATE
          'SELECT COUNT(CASE WHEN t.ecran IS NOT NULL THEN 1 END), COUNT(CASE WHEN t.ecran IS NULL THEN 1 END)'
       || '  FROM op.structure t'
       || ' WHERE NVL(t.ecran, ''~'') NOT IN (''w_tiers'', ''w_compte_banque'')'
-      || '   AND NOT (' || folder_predicate || ')'
       || '   AND t.code IN (SELECT p.old_code FROM anon_meta.identity_plan p WHERE p.run_id = :run_id)'
          INTO v_other, v_folder USING g_run_id;
       IF v_other + v_folder > 0 THEN
          say('    Structure nodes that keep a code that is also a client identifier (by design)');
          say('      on another screen ......................... ' || n(v_other));
-         say('      folder rows of a tree not in [folders: ...] ' || n(v_folder));
+         say('      no-screen configuration folders ........... ' || n(v_folder));
          say('');
          log_step('PREFLIGHT', 'structure: nodes kept', NULL, 'OK', v_other + v_folder, NULL,
-                  v_other || ' on other screens, ' || v_folder || ' folder rows outside the folder trees');
+                  v_other || ' on other screens, ' || v_folder || ' no-screen configuration folders');
       END IF;
    END report_references;
 
@@ -2101,6 +2299,296 @@ SELECT :run_id, domain, k,
 
 
    -- =========================================================================
+   -- Bank identifier codes (BIC)
+   -- =========================================================================
+   --
+   -- A BIC names a bank, and the bank is the client's. It is replaced by one
+   -- that looks like a BIC and names nothing, and the same bank is the same
+   -- replacement wherever it is written: a whole BIC in a transaction, the same
+   -- BIC in a party's attributes, the parts of it in the columns of tiers.
+   --
+   -- Kept: the country (with the bank and the location replaced it names no
+   -- bank, the account country stays readable in compte_banque.code_paysiso,
+   -- and the BIC should still agree with it), a branch XXX
+   -- (the primary office, as the legacy anonymization keeps it), the length and
+   -- the kind of each character. A value that is no BIC - a RIB typed in the
+   -- field, a BIC with a space in it - is masked as it is, with its length and
+   -- the kind of each character kept. A value without a letter or a digit has
+   -- no bank in it and stays.
+   --
+   -- A replacement is allocated in the order of the originals, as the party
+   -- and account codes are, recorded in anon_meta.component_map before
+   -- anything is changed, and reused by every later run. It is never an
+   -- original of the same kind: a value already replaced is told from one still
+   -- to do, so that a second run changes nothing.
+
+   -- What a position of a part of a BIC may hold. A replacement still passes
+   -- the usual BIC check: a location starts with a letter or 2-9 and does not
+   -- end with O, and a branch does not start with X (XXX is the primary office).
+   FUNCTION bic_alphabet(p_kind IN VARCHAR2, p_pos IN PLS_INTEGER) RETURN VARCHAR2 IS
+   BEGIN
+      RETURN CASE
+                WHEN p_kind = 'LOCATION' AND p_pos = 1 THEN 'ABCDEFGHIJKLMNOPQRSTUVWXYZ23456789'
+                WHEN p_kind = 'LOCATION'                THEN 'ABCDEFGHIJKLMNPQRSTUVWXYZ0123456789'
+                WHEN p_kind = 'BRANCH' AND p_pos = 1    THEN 'ABCDEFGHIJKLMNOPQRSTUVWYZ0123456789'
+                WHEN p_kind = 'BRANCH'                  THEN 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+                ELSE 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+             END;
+   END bic_alphabet;
+
+
+   -- The k-th replacement for a part of a BIC that has p_len characters. The
+   -- positions are taken in a fixed order that scatters consecutive k, and no
+   -- two k below the number of possible values give the same text.
+   FUNCTION bic_fake(p_kind IN VARCHAR2, p_len IN PLS_INTEGER, p_k IN NUMBER) RETURN VARCHAR2 IS
+      v_space NUMBER := 1;
+      v_idx   NUMBER;
+      v_out   VARCHAR2(20);
+      v_alpha VARCHAR2(40);
+   BEGIN
+      FOR i IN 1 .. p_len LOOP
+         v_space := v_space * LENGTH(bic_alphabet(p_kind, i));
+      END LOOP;
+      -- 100003 has no factor in common with the size of any alphabet (2, 3, 5,
+      -- 7, 13, 17), so this is a bijection of 0 .. v_space - 1.
+      v_idx := MOD(p_k * 100003 + 7919, v_space);
+      FOR i IN REVERSE 1 .. p_len LOOP
+         v_alpha := bic_alphabet(p_kind, i);
+         v_out   := SUBSTR(v_alpha, MOD(v_idx, LENGTH(v_alpha)) + 1, 1) || v_out;
+         v_idx   := TRUNC(v_idx / LENGTH(v_alpha));
+      END LOOP;
+      RETURN v_out;
+   END bic_fake;
+
+
+   -- The k-th replacement for a value that is no BIC: each letter moves to
+   -- another letter of its case and each digit to another digit, by a shift that
+   -- changes with the position and with k; any other character stays. ASCII
+   -- codes, not ranges: a range of letters follows the session's sort order.
+   FUNCTION other_fake(p_value IN VARCHAR2, p_k IN NUMBER) RETURN VARCHAR2 IS
+      v_out   VARCHAR2(400);
+      v_c     VARCHAR2(4);
+      v_code  PLS_INTEGER;
+      v_shift PLS_INTEGER;
+   BEGIN
+      FOR i IN 1 .. LENGTH(p_value) LOOP
+         v_c     := SUBSTR(p_value, i, 1);
+         v_code  := ASCII(v_c);
+         v_shift := 1 + MOD(p_k * (31 * i + 7), 25);
+         IF v_code BETWEEN 65 AND 90 THEN
+            v_out := v_out || CHR(65 + MOD(v_code - 65 + v_shift, 26));
+         ELSIF v_code BETWEEN 97 AND 122 THEN
+            v_out := v_out || CHR(97 + MOD(v_code - 97 + v_shift, 26));
+         ELSIF v_code BETWEEN 48 AND 57 THEN
+            v_out := v_out || CHR(48 + MOD(v_code - 48 + 1 + MOD(v_shift, 9), 10));
+         ELSE
+            v_out := v_out || v_c;
+         END IF;
+      END LOOP;
+      RETURN v_out;
+   END other_fake;
+
+
+   -- What a value of a column that holds one part of a BIC is: that part, or no
+   -- BIC part at all (OTHER).
+   FUNCTION bic_part_kind(p_category IN VARCHAR2, p_value IN VARCHAR2) RETURN VARCHAR2 IS
+   BEGIN
+      IF p_category = 'BIC_BANK'
+         AND REGEXP_LIKE(p_value, '^[ABCDEFGHIJKLMNOPQRSTUVWXYZ0-9]{1,4}$', 'c') THEN
+         RETURN 'BANK';
+      ELSIF p_category = 'BIC_LOCATION'
+         AND REGEXP_LIKE(p_value, '^[ABCDEFGHIJKLMNOPQRSTUVWXYZ0-9]{1,2}$', 'c') THEN
+         RETURN 'LOCATION';
+      ELSIF p_category = 'BIC_BRANCH'
+         AND REGEXP_LIKE(p_value, '^[ABCDEFGHIJKLMNOPQRSTUVWXYZ0-9]{1,3}$', 'c') THEN
+         RETURN 'BRANCH';
+      END IF;
+      RETURN 'OTHER';
+   END bic_part_kind;
+
+
+   -- Plans the BIC replacements of this database and puts them where the apply
+   -- phase reads them: anon_meta.code_lookup, one domain per BIC category (BIC
+   -- for a whole value, BIC_BANK, BIC_LOCATION and BIC_BRANCH for a part), with
+   -- the original values of the data that are still to be replaced. In an
+   -- EXECUTE run what was allocated is recorded in anon_meta.component_map
+   -- first. Called by build_lookups, in both modes: a dry run counts exactly what
+   -- an EXECUTE run would change.
+   PROCEDURE plan_bic IS
+      TYPE t_vals IS TABLE OF VARCHAR2(4000);
+
+      v_start   NUMBER := DBMS_UTILITY.GET_TIME;
+      v_orig    t_bic_map;   -- kind, original -> replacement: the map, and what this run allocates
+      v_used    t_bic_map;   -- kind, replacement -> original
+      v_added   t_bic_map;   -- kind, original -> replacement: only what this run allocates
+      v_pend    t_bic_map;   -- kind, original: asked for in this run, not yet allocated
+      v_ask     t_bic_map;   -- sorted key -> original: what has to be allocated, in order
+      v_seen    t_bic_map;   -- kind, original: every part the data needs, allocated or not
+      v_look    t_bic_map;   -- domain, original: what each lookup must hold
+      v_next    t_bic_map;   -- kind and length -> the last k taken
+      v_vals    t_vals;
+      v_value   VARCHAR2(4000);
+      v_kind    VARCHAR2(10);
+      v_domain  VARCHAR2(12);
+      v_key     VARCHAR2(1000);
+      v_fake    VARCHAR2(400);
+      v_tl      VARCHAR2(30);
+      v_k       NUMBER;
+      v_here    PLS_INTEGER := 0;
+      v_parts   PLS_INTEGER := 0;
+      v_status  VARCHAR2(10);
+      c_max_k   CONSTANT NUMBER := 3000000;
+
+      -- The part a value needs, unless the map has it already.
+      PROCEDURE want(p_kind IN VARCHAR2, p_value IN VARCHAR2) IS
+      BEGIN
+         v_seen(p_kind || CHR(1) || p_value) := '';
+         IF v_orig.EXISTS(p_kind || CHR(1) || p_value) OR v_pend.EXISTS(p_kind || CHR(1) || p_value) THEN
+            RETURN;
+         END IF;
+         v_pend(p_kind || CHR(1) || p_value) := '';
+         -- Kind, length, then the bytes: the order does not depend on the
+         -- session's sort order.
+         v_ask(p_kind || '|' || LPAD(LENGTH(p_value), 3, '0') || '|'
+               || RAWTOHEX(UTL_RAW.CAST_TO_RAW(p_value))) := p_value;
+      END want;
+   BEGIN
+      -- What the map holds already.
+      FOR m IN (SELECT component_type, original_value, anonymized_value FROM anon_meta.component_map) LOOP
+         v_orig(m.component_type || CHR(1) || m.original_value)   := m.anonymized_value;
+         v_used(m.component_type || CHR(1) || m.anonymized_value) := m.original_value;
+      END LOOP;
+
+      -- What the data holds, column by column: the distinct values, each sorted
+      -- into a whole BIC, a part, or no BIC at all. A value that is a
+      -- replacement already (an earlier run, or an earlier statement of this
+      -- one) is not asked for again.
+      FOR r IN (SELECT table_name, column_name, category, row_scope
+                  FROM anon_meta.anon_inventory
+                 WHERE rule = 'CODE' AND category IN ('BIC', 'BIC_BANK', 'BIC_LOCATION', 'BIC_BRANCH')
+                 ORDER BY seq) LOOP
+         CONTINUE WHEN NOT column_exists(r.table_name, r.column_name);
+         v_here := v_here + 1;
+
+         EXECUTE IMMEDIATE
+            'SELECT DISTINCT t.' || r.column_name || ' FROM op.' || r.table_name || ' t'
+         || ' WHERE t.' || r.column_name || ' IS NOT NULL AND LENGTHB(t.' || r.column_name || ') <= 80'
+         || CASE WHEN r.row_scope IS NOT NULL THEN ' AND ' || r.row_scope END
+            BULK COLLECT INTO v_vals;
+
+         FOR i IN 1 .. v_vals.COUNT LOOP
+            v_value := v_vals(i);
+            CONTINUE WHEN NOT REGEXP_LIKE(v_value, c_has_alnum, 'c');
+
+            IF r.category = 'BIC' THEN
+               IF REGEXP_LIKE(v_value, c_bic_shape, 'c') THEN
+                  CONTINUE WHEN v_used.EXISTS('BANK' || CHR(1) || SUBSTR(v_value, 1, 4));
+                  v_look('BIC' || CHR(1) || v_value) := '';
+                  want('BANK', SUBSTR(v_value, 1, 4));
+                  want('LOCATION', SUBSTR(v_value, 7, 2));
+                  IF LENGTH(v_value) = 11 AND SUBSTR(v_value, 9, 3) <> c_bic_primary THEN
+                     want('BRANCH', SUBSTR(v_value, 9, 3));
+                  END IF;
+               ELSE
+                  CONTINUE WHEN v_used.EXISTS('OTHER' || CHR(1) || v_value);
+                  v_look('BIC' || CHR(1) || v_value) := '';
+                  want('OTHER', v_value);
+               END IF;
+            ELSE
+               v_kind := bic_part_kind(r.category, v_value);
+               CONTINUE WHEN v_kind = 'BRANCH' AND v_value = c_bic_primary;
+               CONTINUE WHEN v_used.EXISTS(v_kind || CHR(1) || v_value);
+               v_look(r.category || CHR(1) || v_value) := '';
+               want(v_kind, v_value);
+            END IF;
+         END LOOP;
+      END LOOP;
+
+      IF v_here = 0 THEN
+         RETURN;
+      END IF;
+
+      -- The replacements to allocate: each kind and length on its own
+      -- sequence, in the order of the originals, skipping a candidate that is
+      -- an original or already a replacement of its kind.
+      v_key := v_ask.FIRST;
+      WHILE v_key IS NOT NULL LOOP
+         v_kind  := SUBSTR(v_key, 1, INSTR(v_key, '|') - 1);
+         v_value := v_ask(v_key);
+         v_tl    := v_kind || '|' || LENGTH(v_value);
+         v_k     := CASE WHEN v_next.EXISTS(v_tl) THEN TO_NUMBER(v_next(v_tl)) ELSE 0 END;
+         LOOP
+            v_k := v_k + 1;
+            IF v_k > c_max_k THEN
+               RAISE_APPLICATION_ERROR(-20041,
+                  'BIC replacements: no unused replacement is left for a ' || v_kind || ' of '
+               || LENGTH(v_value) || ' character(s). Nothing has been changed.');
+            END IF;
+            v_fake := CASE WHEN v_kind = 'OTHER' THEN other_fake(v_value, v_k)
+                           ELSE bic_fake(v_kind, LENGTH(v_value), v_k) END;
+            EXIT WHEN v_fake <> v_value
+                  AND NOT v_used.EXISTS(v_kind || CHR(1) || v_fake)
+                  AND NOT v_orig.EXISTS(v_kind || CHR(1) || v_fake)
+                  AND NOT v_pend.EXISTS(v_kind || CHR(1) || v_fake);
+         END LOOP;
+         v_next(v_tl) := TO_CHAR(v_k);
+         v_orig(v_kind || CHR(1) || v_value)  := v_fake;
+         v_used(v_kind || CHR(1) || v_fake)   := v_value;
+         v_added(v_kind || CHR(1) || v_value) := v_fake;
+         v_key := v_ask.NEXT(v_key);
+      END LOOP;
+      v_parts := v_added.COUNT;
+
+      -- What each lookup holds: a whole BIC is its parts put together, with its
+      -- country and a branch XXX as they were.
+      v_key := v_look.FIRST;
+      WHILE v_key IS NOT NULL LOOP
+         v_domain := SUBSTR(v_key, 1, INSTR(v_key, CHR(1)) - 1);
+         v_value  := SUBSTR(v_key, INSTR(v_key, CHR(1)) + 1);
+         IF v_domain = 'BIC' AND REGEXP_LIKE(v_value, c_bic_shape, 'c') THEN
+            IF v_orig.EXISTS('BIC' || CHR(1) || v_value) THEN
+               v_fake := v_orig('BIC' || CHR(1) || v_value);
+            ELSE
+               v_fake := v_orig('BANK' || CHR(1) || SUBSTR(v_value, 1, 4))
+                      || SUBSTR(v_value, 5, 2)
+                      || v_orig('LOCATION' || CHR(1) || SUBSTR(v_value, 7, 2))
+                      || CASE WHEN LENGTH(v_value) < 11 THEN NULL
+                              WHEN SUBSTR(v_value, 9, 3) = c_bic_primary THEN c_bic_primary
+                              ELSE v_orig('BRANCH' || CHR(1) || SUBSTR(v_value, 9, 3)) END;
+               v_orig('BIC' || CHR(1) || v_value)  := v_fake;
+               v_used('BIC' || CHR(1) || v_fake)   := v_value;
+               v_added('BIC' || CHR(1) || v_value) := v_fake;
+            END IF;
+         ELSIF v_domain = 'BIC' THEN
+            v_fake := v_orig('OTHER' || CHR(1) || v_value);
+         ELSE
+            v_fake := v_orig(bic_part_kind(v_domain, v_value) || CHR(1) || v_value);
+         END IF;
+         INSERT INTO anon_meta.code_lookup (domain, old_code, new_code) VALUES (v_domain, v_value, v_fake);
+         v_key := v_look.NEXT(v_key);
+      END LOOP;
+
+      IF NOT g_dry_run AND v_added.COUNT > 0 THEN
+         v_key := v_added.FIRST;
+         WHILE v_key IS NOT NULL LOOP
+            INSERT INTO anon_meta.component_map (component_type, original_value, anonymized_value, run_id)
+            VALUES (SUBSTR(v_key, 1, INSTR(v_key, CHR(1)) - 1), SUBSTR(v_key, INSTR(v_key, CHR(1)) + 1),
+                    v_added(v_key), g_run_id);
+            v_key := v_added.NEXT(v_key);
+         END LOOP;
+      END IF;
+
+      v_status := CASE WHEN g_dry_run THEN 'DRYRUN' WHEN v_parts > 0 THEN 'OK' ELSE 'NOOP' END;
+      log_step('MAPPING', 'bank identifier codes', 'CODE', v_status, NULL, elapsed_ms(v_start),
+               n(v_look.COUNT) || ' value(s) to replace; ' || n(v_seen.COUNT - v_parts) || ' part(s) reused, '
+            || n(v_parts) || CASE WHEN g_dry_run THEN ' would be added' ELSE ' added' END);
+      say('    ' || RPAD('Bank identifier codes (BIC)', 54) || RPAD(CASE WHEN v_status = 'NOOP' THEN 'REUSED' ELSE v_status END, 10)
+          || n(v_look.COUNT) || ' value(s); ' || n(v_seen.COUNT) || ' part(s): '
+          || n(GREATEST(v_seen.COUNT - v_parts, 0)) || ' reused, ' || n(v_parts) || ' added');
+   END plan_bic;
+
+
+   -- =========================================================================
    -- Mapping persistence and lookups
    -- =========================================================================
 
@@ -2158,8 +2646,7 @@ SELECT :run_id, domain, k,
       -- The structure tree, node by node: what each node of each tree becomes.
       --   w_compte_banque  the account's translation
       --   w_tiers          the party's translation
-      --   no screen, in a folder tree, its code an identifier
-      --                    the party's translation, else the account's
+      --   no screen: configuration, not an identity route
       --   anything else    its own code
       -- A node an earlier run already renamed is keyed by its original, so a
       -- resumed run still finds it - and its children still find it as their
@@ -2171,7 +2658,6 @@ WITH s AS (
    SELECT DISTINCT NVL(x.structure, CHR(1)) AS tree, x.code,
           CASE WHEN x.ecran = 'w_compte_banque' THEN 'ACCOUNT'
                WHEN x.ecran = 'w_tiers' THEN 'PARTY'
-               WHEN x.ecran IS NULL AND INSTR(:trees, ',' || x.structure || ',') > 0 THEN 'FOLDER'
                ELSE 'OTHER' END AS kind
      FROM op.structure x
     WHERE x.code IS NOT NULL
@@ -2183,13 +2669,13 @@ WITH s AS (
                WHEN aa.old_code IS NOT NULL OR ab.old_code IS NOT NULL THEN 'A' END AS dom
      FROM s
      LEFT JOIN anon_meta.identity_plan pa
-            ON pa.run_id = :r1 AND pa.domain = 'PARTY' AND pa.old_code = s.code AND s.kind IN ('PARTY', 'FOLDER')
+            ON pa.run_id = :r1 AND pa.domain = 'PARTY' AND pa.old_code = s.code AND s.kind = 'PARTY'
      LEFT JOIN anon_meta.identity_plan pb
-            ON pb.run_id = :r2 AND pb.domain = 'PARTY' AND pb.new_code = s.code AND s.kind IN ('PARTY', 'FOLDER')
+            ON pb.run_id = :r2 AND pb.domain = 'PARTY' AND pb.new_code = s.code AND s.kind = 'PARTY'
      LEFT JOIN anon_meta.identity_plan aa
-            ON aa.run_id = :r3 AND aa.domain = 'ACCOUNT' AND aa.old_code = s.code AND s.kind IN ('ACCOUNT', 'FOLDER')
+            ON aa.run_id = :r3 AND aa.domain = 'ACCOUNT' AND aa.old_code = s.code AND s.kind = 'ACCOUNT'
      LEFT JOIN anon_meta.identity_plan ab
-            ON ab.run_id = :r4 AND ab.domain = 'ACCOUNT' AND ab.new_code = s.code AND s.kind IN ('ACCOUNT', 'FOLDER')
+            ON ab.run_id = :r4 AND ab.domain = 'ACCOUNT' AND ab.new_code = s.code AND s.kind = 'ACCOUNT'
 )
 SELECT tree, old_code, MAX(new_code), MAX(kind)
   FROM (SELECT tree, kind,
@@ -2199,7 +2685,7 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
                     ELSE code END AS new_code
           FROM d)
  GROUP BY tree, old_code]'
-         USING folder_trees, g_run_id, g_run_id, g_run_id, g_run_id;
+         USING g_run_id, g_run_id, g_run_id, g_run_id;
 
       -- Owner keys for DESCRIPTION and SELF_CODE: the original and the
       -- replacement both lead to the same identity and its one safe value.
@@ -2212,6 +2698,10 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
       SELECT domain, new_code, new_code, category, desc_on, attr_on
         FROM anon_meta.identity_plan
        WHERE run_id = g_run_id AND new_code IS NOT NULL AND (desc_on = 'Y' OR attr_on = 'Y');
+
+      -- The bank identifier codes: their replacements, and the values of the
+      -- data that are still to be replaced.
+      plan_bic;
 
       COMMIT;
    END build_lookups;
@@ -2241,7 +2731,8 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
            FROM anon_meta.identity_plan
           WHERE run_id = g_run_id AND map_category = v_cat;
 
-         IF g_id(v_cats(i)) = 'N' AND g_desc(v_cats(i)) = 'N' AND g_attr(v_cats(i)) = 'N' THEN
+         IF g_id(v_cats(i)) = 'N' AND g_desc(v_cats(i)) = 'N' AND g_attr(v_cats(i)) = 'N'
+            AND NOT (v_cat = 'BANK_ACCOUNT' AND g_mask_master = 'Y') THEN
             -- No new translation for a category with every switch off. One
             -- that already exists stays in code_map, unused by this run.
             log_step('MAPPING', v_cats(i), 'CODE', 'DISABLED', NULL, NULL,
@@ -2413,6 +2904,63 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
    END count_review;
 
 
+   -- A value of a CODE,PARTY or CODE,BANK_ACCOUNT column that is two codes joined
+   -- by | ([pipe: ...]) - a perimeter names an account together with its entity,
+   -- account|entity (OUTIL.gf_secu_table_sql compares code || '|' || entite).
+   -- The part before the | takes the translation of the column's own domain, the
+   -- part after it the one of the domain the option names. A part that is no
+   -- identity of its domain stays as it is.
+   PROCEDURE apply_pipe(p_table IN VARCHAR2, p_column IN VARCHAR2, p_first IN VARCHAR2,
+                        p_second IN VARCHAR2, p_scope IN VARCHAR2, p_object IN VARCHAR2) IS
+      v_start  NUMBER := DBMS_UTILITY.GET_TIME;
+      v_object VARCHAR2(300) := SUBSTR(p_object, 1, 270) || ' [two codes in one value]';
+      v_a      VARCHAR2(200) := 'SUBSTR(t.' || p_column || ', 1, INSTR(t.' || p_column || ', ''|'') - 1)';
+      v_b      VARCHAR2(200) := 'SUBSTR(t.' || p_column || ', INSTR(t.' || p_column || ', ''|'') + 1)';
+      v_known  VARCHAR2(1000);
+      v_where  VARCHAR2(8000);
+      v_rows   NUMBER;
+   BEGIN
+      v_known := '(' || v_a || ' IN (SELECT l.old_code FROM anon_meta.code_lookup l WHERE l.domain = '''
+              || p_first || ''')'
+              || ' OR ' || v_b || ' IN (SELECT l.old_code FROM anon_meta.code_lookup l WHERE l.domain = '''
+              || p_second || '''))';
+      v_where := 'INSTR(t.' || p_column || ', ''|'') > 0 AND ' || v_known
+              || CASE WHEN p_scope IS NOT NULL THEN ' AND ' || p_scope END;
+
+      IF g_dry_run THEN
+         EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM op.' || p_table || ' t WHERE ' || v_where INTO v_rows;
+         IF v_rows > 0 THEN
+            log_step('CODE', v_object, 'CODE', 'DRYRUN', v_rows, elapsed_ms(v_start));
+            report(v_object, 'DRYRUN', v_rows);
+         END IF;
+         RETURN;
+      END IF;
+
+      EXECUTE IMMEDIATE
+         'UPDATE ' || parallel_hint(p_table) || 'op.' || p_table || ' t SET t.' || p_column || ' = '
+      || 'NVL((SELECT l.new_code FROM anon_meta.code_lookup l WHERE l.domain = ''' || p_first
+      || ''' AND l.old_code = ' || v_a || '), ' || v_a || ')'
+      || ' || ''|'' || '
+      || 'NVL((SELECT l.new_code FROM anon_meta.code_lookup l WHERE l.domain = ''' || p_second
+      || ''' AND l.old_code = ' || v_b || '), ' || v_b || ')'
+      || ' WHERE ' || v_where;
+      v_rows := SQL%ROWCOUNT;
+      COMMIT;
+
+      -- Silent when there is none: most instances have no such value.
+      IF v_rows > 0 THEN
+         log_step('CODE', v_object, 'CODE', 'OK', v_rows, elapsed_ms(v_start));
+         report(v_object, 'OK', v_rows);
+      END IF;
+
+   EXCEPTION
+      WHEN OTHERS THEN
+         log_step('CODE', v_object, 'CODE', 'ERROR', NULL, elapsed_ms(v_start), SQLERRM);
+         say('    ERROR on ' || v_object || ': ' || SQLERRM);
+         RAISE;
+   END apply_pipe;
+
+
    -- structure.code or structure.pere, from node_lookup. A node takes what its
    -- own row of its tree became; a child's pere takes what its parent node in
    -- the SAME tree became - so a parent and its children cannot disagree, and
@@ -2424,6 +2972,8 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
       v_start  NUMBER := DBMS_UTILITY.GET_TIME;
       v_col    VARCHAR2(40) := 't.' || p_column;
       v_match  VARCHAR2(1000);
+      v_screen VARCHAR2(80) := CASE p_kind WHEN 'PARTY' THEN ' AND t.ecran = ''w_tiers'''
+                                   WHEN 'ACCOUNT' THEN ' AND t.ecran = ''w_compte_banque''' END;
       v_rows   NUMBER;
       v_x      NUMBER;
       v_x_like VARCHAR2(20) := REPLACE(c_prefix_unclassified, '_', '\_') || '%';
@@ -2437,14 +2987,14 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
 
       v_match := ' FROM anon_meta.node_lookup n WHERE n.tree = NVL(t.structure, CHR(1))'
               || ' AND n.old_code = ' || v_col || ' AND n.new_code <> n.old_code'
-              || CASE WHEN p_kind IS NOT NULL THEN ' AND n.kind = ''' || p_kind || '''' END;
+              || CASE WHEN p_kind IS NOT NULL THEN ' AND n.kind = ''' || p_kind || '''' END || v_screen;
 
       IF g_dry_run THEN
          EXECUTE IMMEDIATE
             'SELECT COUNT(*), COUNT(CASE WHEN n.new_code LIKE ''' || v_x_like || ''' ESCAPE ''\'' THEN 1 END)'
          || '  FROM op.structure t JOIN anon_meta.node_lookup n ON n.tree = NVL(t.structure, CHR(1))'
          || '   AND n.old_code = ' || v_col || ' AND n.new_code <> n.old_code'
-         || CASE WHEN p_kind IS NOT NULL THEN ' AND n.kind = ''' || p_kind || '''' END
+         || CASE WHEN p_kind IS NOT NULL THEN ' AND n.kind = ''' || p_kind || '''' END || v_screen
             INTO v_rows, v_x;
          log_step('CODE', p_object, 'CODE', 'DRYRUN', v_rows, elapsed_ms(v_start), NULL, v_x);
          report(p_object, 'DRYRUN', v_rows, v_x);
@@ -2553,11 +3103,14 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
    END resolve_mixed_groups;
 
 
-   -- One CODE column, by its domain.
-   PROCEDURE apply_code(p_table IN VARCHAR2, p_column IN VARCHAR2, p_category IN VARCHAR2) IS
-      v_object VARCHAR2(300)  := LOWER(p_table) || '.' || LOWER(p_column);
-      v_scope  VARCHAR2(1000) := row_scope_of(p_table, p_column);
-      v_group  VARCHAR2(128)  := group_of(p_table, p_column);
+   -- One CODE column, by its domain. The scope, the group and the | domain are
+   -- those of the inventory row: a column can carry several rows.
+   PROCEDURE apply_code(p_table IN VARCHAR2, p_column IN VARCHAR2, p_category IN VARCHAR2,
+                        p_scope IN VARCHAR2 DEFAULT NULL, p_group IN VARCHAR2 DEFAULT NULL,
+                        p_pipe IN VARCHAR2 DEFAULT NULL) IS
+      v_object VARCHAR2(300)  := row_label(p_table, p_column, 'CODE', p_category);
+      v_scope  VARCHAR2(4000) := p_scope;
+      v_group  VARCHAR2(128)  := p_group;
       v_n      NUMBER;
       c_set    CONSTANT VARCHAR2(200) :=
          'SELECT l.old_code FROM anon_meta.code_lookup l WHERE l.domain = ''AMBIGUOUS''';
@@ -2577,9 +3130,15 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
 
       IF p_category = 'PARTY' THEN
          apply_lookup(p_table, p_column, 'PARTY', v_scope, v_object, any_on(g_id, party_categories));
+         IF p_pipe IS NOT NULL THEN
+            apply_pipe(p_table, p_column, 'PARTY', p_pipe, v_scope, v_object);
+         END IF;
 
       ELSIF p_category = 'BANK_ACCOUNT' THEN
          apply_lookup(p_table, p_column, 'ACCOUNT', v_scope, v_object, g_id('BANK_ACCOUNT') = 'Y');
+         IF p_pipe IS NOT NULL THEN
+            apply_pipe(p_table, p_column, 'ACCOUNT', p_pipe, v_scope, v_object);
+         END IF;
 
       ELSIF p_category = 'MIXED' THEN
          apply_lookup(p_table, p_column, 'MIXED', v_scope, v_object, any_on(g_id, categories));
@@ -2592,14 +3151,9 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
          END IF;
 
       ELSIF p_category = 'NODE_ROLE' AND UPPER(p_table) = 'STRUCTURE' AND UPPER(p_column) = 'CODE' THEN
-         -- A node is renamed by its screen, or as a folder row of a folder
-         -- tree - never by its text alone. A node on any other screen keeps its
-         -- code: such a screen is not a party or an account.
+         -- Only the two identity screens are rename targets.
          apply_node_set('CODE', 'ACCOUNT', v_object || ' [account nodes]', g_id('BANK_ACCOUNT') = 'Y');
          apply_node_set('CODE', 'PARTY',   v_object || ' [party nodes]',   any_on(g_id, party_categories));
-         IF folder_trees IS NOT NULL THEN
-            apply_node_set('CODE', 'FOLDER', v_object || ' [folders]', any_on(g_id, categories));
-         END IF;
 
       ELSIF p_category = 'NODE_ROLE' AND UPPER(p_table) = 'STRUCTURE' AND UPPER(p_column) = 'PERE' THEN
          -- What the parent node of the same tree became.
@@ -2619,6 +3173,11 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
                          'parents with no node in the child''s tree whose text is both a party and a '
                       || 'bank account - left unchanged; the intended parent needs review');
          END IF;
+
+      ELSIF p_category IN ('BIC', 'BIC_BANK', 'BIC_LOCATION', 'BIC_BRANCH') THEN
+         -- Never switched off. plan_bic has put what each value becomes in the
+         -- lookup that has the name of the category.
+         apply_lookup(p_table, p_column, p_category, v_scope, v_object, TRUE);
 
       ELSE
          RAISE_APPLICATION_ERROR(-20015,
@@ -2662,7 +3221,13 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
       IF v_type NOT IN ('VARCHAR2', 'CHAR', 'NVARCHAR2', 'NCHAR') THEN
          RAISE_APPLICATION_ERROR(-20017,
             LOWER(p_table) || '.' || LOWER(p_column) || ' refuses NULL and is ' || v_type
-         || ': it can be neither emptied nor masked.');
+         || ': it can be neither emptied nor anonymized.');
+      END IF;
+
+      IF in_unique_key(p_table, p_column) AND v_width >= c_row_id_width THEN
+         EXECUTE IMMEDIATE 'UPDATE op.' || p_table || ' t SET t.' || p_column || ' = ROWIDTOCHAR(t.ROWID)'
+                        || ' WHERE t.' || p_column || ' <> ROWIDTOCHAR(t.ROWID)' || v_where;
+         RETURN SQL%ROWCOUNT;
       END IF;
 
       v_mask := SUBSTR(c_mask_text, 1, v_width);
@@ -2671,6 +3236,24 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
          USING v_mask, v_mask;
       RETURN SQL%ROWCOUNT;
    END empty_text;
+
+
+   -- The label of a grouped step: table.[col1,col2,...]. anon_step_log keeps 300
+   -- characters of it, and a table with many such columns (histo_operation has
+   -- more than twenty) needs more: the first columns are named, the rest counted.
+   FUNCTION grouped_label(p_table IN VARCHAR2, p_cols IN VARCHAR2, p_count IN PLS_INTEGER)
+      RETURN VARCHAR2
+   IS
+      v_full VARCHAR2(4000) := LOWER(p_table) || '.[' || p_cols || ']';
+      v_head VARCHAR2(300);
+   BEGIN
+      IF LENGTH(v_full) <= 300 THEN
+         RETURN v_full;
+      END IF;
+      v_head := SUBSTR(v_full, 1, 280);
+      v_head := SUBSTR(v_head, 1, INSTR(v_head, ',', -1) - 1);
+      RETURN v_head || ',+' || (p_count - (REGEXP_COUNT(v_head, ',') + 1)) || ' more]';
+   END grouped_label;
 
 
    -- All NULL_OUT columns of one table, in a single statement.
@@ -2693,6 +3276,25 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
       v_mask     VARCHAR2(30);
       e_null_refused EXCEPTION;
       PRAGMA EXCEPTION_INIT(e_null_refused, -1407);
+
+      -- One column's share of the statement. A column with a scope
+      -- ([only-if: ...]) changes on the rows the scope selects and keeps its
+      -- value on the others; p_differs says when a row still has to change, so
+      -- that a re-run is a no-op.
+      PROCEDURE add_change(p_column IN VARCHAR2, p_value IN VARCHAR2, p_differs IN VARCHAR2,
+                           p_scope IN VARCHAR2, p_name IN VARCHAR2) IS
+      BEGIN
+         v_present := v_present + 1;
+         v_set   := v_set   || CASE WHEN v_set   IS NULL THEN '' ELSE ', ' END
+                            || p_column || ' = '
+                            || CASE WHEN p_scope IS NULL THEN p_value
+                                    ELSE 'CASE WHEN ' || p_scope || ' THEN ' || p_value
+                                      || ' ELSE ' || p_column || ' END' END;
+         v_where := v_where || CASE WHEN v_where IS NULL THEN '' ELSE ' OR ' END
+                            || CASE WHEN p_scope IS NULL THEN p_differs
+                                    ELSE '(' || p_scope || ' AND ' || p_differs || ')' END;
+         v_cols  := v_cols  || CASE WHEN v_cols  IS NULL THEN '' ELSE ',' END || p_name;
+      END add_change;
    BEGIN
       IF NOT table_exists(p_table) THEN
          FOR r IN (SELECT column_name FROM anon_meta.anon_inventory
@@ -2704,10 +3306,14 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
          RETURN;
       END IF;
 
-      FOR r IN (SELECT column_name FROM anon_meta.anon_inventory
+      FOR r IN (SELECT column_name, row_scope FROM anon_meta.anon_inventory
                  WHERE table_name = p_table AND rule = 'NULL_OUT'
                  ORDER BY seq) LOOP
-
+         IF detail_off(p_table, r.column_name) THEN
+            log_step('NULL_OUT', LOWER(p_table || '.' || r.column_name), 'NULL_OUT', 'DISABLED',
+                     NULL, NULL, 'Retained for bank-statement troubleshooting by client choice.');
+            CONTINUE;
+         END IF;
          IF NOT column_exists(p_table, r.column_name) THEN
             log_step('NULL_OUT', LOWER(p_table) || '.' || LOWER(r.column_name), 'NULL_OUT',
                      'SKIPPED', NULL, NULL, 'column not found');
@@ -2732,44 +3338,46 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
             IF v_type NOT IN ('VARCHAR2', 'CHAR', 'NVARCHAR2', 'NCHAR') THEN
                RAISE_APPLICATION_ERROR(-20017,
                   LOWER(p_table) || '.' || LOWER(r.column_name) || ' is NOT NULL ' || v_type
-               || ' and can be neither emptied nor masked.');
+               || ' and can be neither emptied nor anonymized.');
             END IF;
 
-            v_mask := SUBSTR(c_mask_text, 1, v_width);
-            v_present := v_present + 1;
-            v_set   := v_set   || CASE WHEN v_set   IS NULL THEN '' ELSE ', ' END
-                               || r.column_name || ' = ''' || v_mask || '''';
+            -- A column of a unique key cannot take one marker for every row: it
+            -- takes the row's own id, which is unique (in_unique_key).
+            IF in_unique_key(p_table, r.column_name) AND v_width >= c_row_id_width THEN
+               add_change(r.column_name, 'ROWIDTOCHAR(ROWID)', r.column_name || ' <> ROWIDTOCHAR(ROWID)',
+                          r.row_scope,
+                          LOWER(r.column_name) || CASE WHEN r.row_scope IS NULL THEN '(anonymized)'
+                                                       ELSE '(anonymized+scoped)' END);
+               CONTINUE;
+            END IF;
+
             -- Excluding rows already masked keeps a re-run a no-op.
-            v_where := v_where || CASE WHEN v_where IS NULL THEN '' ELSE ' OR ' END
-                               || r.column_name || ' <> ''' || v_mask || '''';
-            v_cols  := v_cols  || CASE WHEN v_cols  IS NULL THEN '' ELSE ',' END
-                               || LOWER(r.column_name) || '(masked)';
+            v_mask := SUBSTR(c_mask_text, 1, v_width);
+            add_change(r.column_name, '''' || v_mask || '''', r.column_name || ' <> ''' || v_mask || '''',
+                       r.row_scope,
+                       LOWER(r.column_name) || CASE WHEN r.row_scope IS NULL THEN '(anonymized)'
+                                                    ELSE '(anonymized+scoped)' END);
             CONTINUE;
          END IF;
 
-         v_present := v_present + 1;
-         v_set   := v_set   || CASE WHEN v_set   IS NULL THEN '' ELSE ', ' END
-                            || r.column_name || ' = NULL';
-         v_where := v_where || CASE WHEN v_where IS NULL THEN '' ELSE ' OR ' END
-                            || r.column_name || ' IS NOT NULL';
-         v_cols  := v_cols  || CASE WHEN v_cols  IS NULL THEN '' ELSE ',' END
-                            || LOWER(r.column_name);
+         add_change(r.column_name, 'NULL', r.column_name || ' IS NOT NULL', r.row_scope,
+                    LOWER(r.column_name) || CASE WHEN r.row_scope IS NULL THEN '' ELSE '(scoped)' END);
       END LOOP;
 
       IF v_present = 0 THEN
          RETURN;
       END IF;
 
-      v_object := LOWER(p_table) || '.[' || v_cols || ']';
+      v_object := grouped_label(p_table, v_cols, v_present);
 
       IF g_dry_run THEN
-         EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM op.' || p_table || ' WHERE ' || v_where INTO v_rows;
+         EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM op.' || p_table || ' t WHERE ' || v_where INTO v_rows;
          log_step('NULL_OUT', v_object, 'NULL_OUT', 'DRYRUN', v_rows, elapsed_ms(v_start));
          report(v_object, 'DRYRUN', v_rows);
          RETURN;
       END IF;
 
-      v_sql := 'UPDATE ' || parallel_hint(p_table) || 'op.' || p_table
+      v_sql := 'UPDATE ' || parallel_hint(p_table) || 'op.' || p_table || ' t'
             || ' SET ' || v_set || ' WHERE ' || v_where;
 
       BEGIN
@@ -2781,11 +3389,11 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
             -- column, then: each emptied where it can be, the marker where it
             -- cannot (empty_text). The failed statement changed nothing.
             v_rows := 0;
-            FOR r IN (SELECT column_name FROM anon_meta.anon_inventory
+            FOR r IN (SELECT column_name, row_scope FROM anon_meta.anon_inventory
                        WHERE table_name = p_table AND rule = 'NULL_OUT'
                        ORDER BY seq) LOOP
-               CONTINUE WHEN NOT column_exists(p_table, r.column_name);
-               v_rows := v_rows + empty_text(p_table, r.column_name, NULL);
+               CONTINUE WHEN detail_off(p_table, r.column_name) OR NOT column_exists(p_table, r.column_name);
+               v_rows := v_rows + empty_text(p_table, r.column_name, r.row_scope);
             END LOOP;
       END;
       COMMIT;
@@ -2950,22 +3558,6 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
             merge_owned(p_table, p_rule, v_columns, 'PARTY', NULL, c_party,
                         v_object || ' [party nodes]');
          END IF;
-         -- A folder row named after a client: the identity its code is - the
-         -- party first, as for its code. Every other folder row's text is
-         -- free text, emptied whatever the switches (apply_folder_text).
-         IF folder_trees IS NOT NULL THEN
-            IF any_on(v_switches, party_categories) THEN
-               merge_owned(p_table, p_rule, v_columns, 'PARTY', NULL, folder_predicate,
-                           v_object || ' [party folders]');
-            END IF;
-            IF v_switches('BANK_ACCOUNT') = 'Y' THEN
-               merge_owned(p_table, p_rule, v_columns, 'ACCOUNT', NULL,
-                           folder_predicate || ' AND NOT EXISTS (SELECT 1 FROM anon_meta.identity_plan pp'
-                        || ' WHERE pp.run_id = ' || g_run_id || ' AND pp.domain = ''PARTY'''
-                        || ' AND (pp.old_code = t.code OR pp.new_code = t.code))',
-                           v_object || ' [account folders]');
-            END IF;
-         END IF;
       ELSIF p_category = 'BANK_ACCOUNT' THEN
          merge_owned(p_table, p_rule, v_columns, 'ACCOUNT', NULL, NULL, v_object);
       ELSIF p_category = 'PARTY' THEN
@@ -2980,49 +3572,67 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
    END apply_self_code;
 
 
-   -- The text of structure's folder rows - rows with no screen. A folder row
-   -- named after a client (in a folder tree, its code an identifier) carries
-   -- that identity's replacement as its label, under the label switches
-   -- (apply_self_code). Every other folder row's text - 'Fournisseurs <client>
-   -- rejets' - is free text: emptied in every tree, whatever the switches, as
-   -- a NULL_OUT column is. structure.description is NOT NULL in the
-   -- application, so it gets the marker.
-   PROCEDURE apply_folder_text IS
-      v_start  NUMBER := DBMS_UTILITY.GET_TIME;
-      v_object CONSTANT VARCHAR2(100) := 'structure.description [folder rows]';
-      v_filter VARCHAR2(2000);
-      v_rows   NUMBER;
+   PROCEDURE apply_bank_details IS
+      v_start NUMBER := DBMS_UTILITY.GET_TIME;
+      v_source VARCHAR2(32767);
+      v_select VARCHAR2(6000);
+      v_set VARCHAR2(6000);
+      v_diff VARCHAR2(6000);
+      v_country VARCHAR2(100) := 'NULL';
+      v_layout VARCHAR2(100) := 'NULL';
+      v_rows NUMBER;
+      v_status VARCHAR2(10);
+      v_cols VARCHAR2(500);
+      v_obj VARCHAR2(600) := 'compte_banque [synthetic bank details]';
    BEGIN
-      IF NOT column_exists('STRUCTURE', 'DESCRIPTION') OR NOT column_exists('STRUCTURE', 'ECRAN') THEN
-         RETURN;
+      IF column_exists('COMPTE_BANQUE','CODE_PAYSISO') THEN
+         v_country := 't.code_paysiso';
       END IF;
-
-      v_filter := 't.ecran IS NULL AND NOT (' || folder_predicate
-               || ' AND EXISTS (SELECT 1 FROM anon_meta.identity_plan pp WHERE pp.run_id = ' || g_run_id
-               || ' AND (pp.old_code = t.code OR pp.new_code = t.code)))';
-
+      IF column_exists('COMPTE_BANQUE','CODE_BBAN') THEN v_layout := 't.code_bban'; END IF;
+      FOR r IN (SELECT column_name FROM anon_meta.anon_inventory
+                 WHERE table_name = 'COMPTE_BANQUE' AND rule = 'DERIVE' ORDER BY seq) LOOP
+         IF NOT column_exists('COMPTE_BANQUE',r.column_name) THEN
+            log_step('DERIVE', LOWER('compte_banque.' || r.column_name), 'DERIVE', 'SKIPPED', NULL, NULL, 'not present');
+         ELSIF g_mask_master = 'N' THEN
+            log_step('DERIVE', LOWER('compte_banque.' || r.column_name), 'DERIVE', 'DISABLED', NULL, NULL,
+                     'Retained for bank-statement troubleshooting by client choice.');
+         ELSE
+            v_select := v_select || ', t.' || r.column_name || ' old_' || r.column_name
+               || ', CASE WHEN t.' || r.column_name || ' IS NOT NULL THEN op.anon_engine.bank_value(k.new_code,'''
+               || r.column_name || ''',' || v_country || ',' || v_layout || ') END ' || r.column_name;
+            v_cols := v_cols || CASE WHEN v_cols IS NOT NULL THEN ',' END || LOWER(r.column_name);
+            v_set := v_set || CASE WHEN v_set IS NOT NULL THEN ', ' END
+                     || 't.' || r.column_name || '=s.' || r.column_name;
+            v_diff := v_diff || CASE WHEN v_diff IS NOT NULL THEN ' OR ' END
+                      || 's.old_' || r.column_name || ' <> s.' || r.column_name;
+         END IF;
+      END LOOP;
+      IF v_set IS NULL THEN RETURN; END IF;
+      v_obj := 'compte_banque.[' || v_cols || ']';
+      -- Both sides of the plan resolve the same account on fresh, resumed and ID-off runs.
+      v_source := 'SELECT t.rowid rid' || v_select || ' FROM op.compte_banque t LEFT JOIN ('
+               || 'SELECT old_code key_code,new_code FROM anon_meta.identity_plan WHERE run_id=:r1 AND domain=''ACCOUNT'''
+               || ' UNION ALL SELECT new_code,new_code FROM anon_meta.identity_plan WHERE run_id=:r2 AND domain=''ACCOUNT'''
+               || ' AND new_code IS NOT NULL AND new_code<>old_code) k ON k.key_code=t.code';
       IF g_dry_run THEN
-         EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM op.structure t WHERE t.description IS NOT NULL'
-                        || ' AND t.description <> SUBSTR(''' || c_mask_text || ''', 1, LENGTH(t.description))'
-                        || ' AND ' || v_filter
-            INTO v_rows;
-         log_step('NULL_OUT', v_object, 'NULL_OUT', 'DRYRUN', v_rows, elapsed_ms(v_start));
-         report(v_object, 'DRYRUN', v_rows);
-         RETURN;
+         EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM (' || v_source || ') s WHERE ' || v_diff
+            INTO v_rows USING g_run_id, g_run_id;
+         v_status := 'DRYRUN';
+      ELSE
+         EXECUTE IMMEDIATE 'MERGE INTO op.compte_banque t USING (' || v_source || ') s ON (t.rowid=s.rid)'
+                        || ' WHEN MATCHED THEN UPDATE SET ' || v_set || ' WHERE ' || v_diff
+            USING g_run_id, g_run_id;
+         v_rows := SQL%ROWCOUNT;
+         COMMIT;
+         v_status := CASE WHEN v_rows > 0 THEN 'OK' ELSE 'NOOP' END;
       END IF;
-
-      v_rows := empty_text('STRUCTURE', 'DESCRIPTION', v_filter);
-      COMMIT;
-      log_step('NULL_OUT', v_object, 'NULL_OUT',
-               CASE WHEN v_rows > 0 THEN 'OK' ELSE 'NOOP' END, v_rows, elapsed_ms(v_start));
-      report(v_object, CASE WHEN v_rows > 0 THEN 'OK' ELSE 'NOOP' END, v_rows);
-
+      log_step('DERIVE', v_obj, 'DERIVE', v_status, v_rows, elapsed_ms(v_start));
+      report(v_obj, v_status, v_rows);
    EXCEPTION
       WHEN OTHERS THEN
-         log_step('NULL_OUT', v_object, 'NULL_OUT', 'ERROR', NULL, elapsed_ms(v_start), SQLERRM);
-         say('    ERROR on ' || v_object || ': ' || SQLERRM);
+         log_step('DERIVE', v_obj, 'DERIVE', 'ERROR', NULL, elapsed_ms(v_start), SQLERRM);
          RAISE;
-   END apply_folder_text;
+   END apply_bank_details;
 
 
    -- NULL counts of every SELF_CODE column before masking, so the verifier can
@@ -3036,7 +3646,7 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
                              WHERE run_mode = 'EXECUTE' AND status = 'COMPLETED'), -1);
 
       FOR r IN (SELECT table_name, column_name FROM anon_meta.anon_inventory
-                 WHERE rule = 'SELF_CODE' ORDER BY seq) LOOP
+                 WHERE rule IN ('SELF_CODE','DERIVE') ORDER BY seq) LOOP
          CONTINUE WHEN NOT column_exists(r.table_name, r.column_name);
          EXECUTE IMMEDIATE 'SELECT COUNT(*), COUNT(*) - COUNT(' || r.column_name || ') FROM op.'
                         || r.table_name INTO v_total, v_null;
@@ -3049,7 +3659,6 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
 
    PROCEDURE apply_inventory IS
       v_rows   NUMBER;
-      v_folder BOOLEAN;
       v_total  NUMBER;
       v_done   NUMBER;
       v_wtotal NUMBER;
@@ -3077,9 +3686,6 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
       -- same name as the column shadows it in ORDER BY, which turns MIN(seq)
       -- into MIN(MIN(seq)) and fails with ORA-00935.
       say('  --- Free text and PII -----------------------------------------');
-      SELECT COUNT(*) INTO v_rows
-        FROM anon_meta.anon_inventory WHERE table_name = 'STRUCTURE' AND column_name = 'DESCRIPTION';
-      v_folder := v_rows > 0;
       v_stage  := CASE WHEN g_dry_run THEN 'counting free text' ELSE 'emptying free text' END;
 
       -- The progress of each phase counts what is in this database: the
@@ -3090,10 +3696,6 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
         FROM (SELECT DISTINCT table_name FROM anon_meta.anon_inventory WHERE rule = 'NULL_OUT') i
         JOIN (SELECT DISTINCT table_name FROM all_tab_columns WHERE owner = 'OP') h ON h.table_name = i.table_name
         LEFT JOIN all_tables t ON t.owner = 'OP' AND t.table_name = i.table_name;
-      IF v_folder THEN
-         v_total  := v_total + 1;
-         v_wtotal := v_wtotal + table_weight('STRUCTURE');
-      END IF;
       v_done  := 0;
       v_wdone := 0;
       FOR t IN (SELECT table_name
@@ -3113,13 +3715,8 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
          END IF;
       END LOOP;
 
-      -- The folder rows' text, when the inventory covers structure.description.
-      IF v_folder THEN
-         check_stop;
-         progress('NULL_OUT', v_stage, v_done, v_total, 'structure.description', v_wdone,
-                  table_weight('STRUCTURE'), v_wtotal);
-         apply_folder_text;
-      END IF;
+      check_stop;
+      apply_bank_details;
       say('');
 
       say('  --- Identifiers -----------------------------------------------');
@@ -3132,20 +3729,21 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
        WHERE i.rule = 'CODE';
       v_done  := 0;
       v_wdone := 0;
-      FOR r IN (SELECT table_name, column_name, category
+      FOR r IN (SELECT table_name, column_name, category, row_scope, group_by, pipe_domain
                   FROM anon_meta.anon_inventory
                  WHERE rule = 'CODE'
                  ORDER BY seq) LOOP
          check_stop;
          IF column_exists(r.table_name, r.column_name) THEN
             v_weight := table_weight(r.table_name);
-            progress('CODE', v_stage, v_done, v_total, LOWER(r.table_name || '.' || r.column_name),
+            progress('CODE', v_stage, v_done, v_total,
+                     row_label(r.table_name, r.column_name, 'CODE', r.category),
                      v_wdone, v_weight, v_wtotal);
-            apply_code(r.table_name, r.column_name, r.category);
+            apply_code(r.table_name, r.column_name, r.category, r.row_scope, r.group_by, r.pipe_domain);
             v_done  := v_done + 1;
             v_wdone := v_wdone + v_weight;
          ELSE
-            apply_code(r.table_name, r.column_name, r.category);
+            apply_code(r.table_name, r.column_name, r.category, r.row_scope, r.group_by, r.pipe_domain);
          END IF;
       END LOOP;
 
@@ -3349,9 +3947,12 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
    -- the rate of the last completed run on this database (rows changed per
    -- second of work), or else the dry run's own scans plus the rows to change
    -- at a default rate; and the verification, about one more pass of scans.
+   -- The default rate is what two complete runs of 19.5 million rows measured
+   -- on a shared test server (about 10,000 to 11,000 rows a second of work,
+   -- 12,000 once the planning and the verification are counted in).
    FUNCTION estimate(p_dry_run_id IN NUMBER) RETURN VARCHAR2 IS
       c_work        CONSTANT VARCHAR2(100) := ',NULL_OUT,CODE,DESCRIPTION,SELF_CODE,';
-      c_default_rps CONSTANT NUMBER := 25000;
+      c_default_rps CONSTANT NUMBER := 12000;
       v_db          VARCHAR2(30);
       v_started     DATE;
       v_planned     DATE;

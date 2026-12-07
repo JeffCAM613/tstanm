@@ -160,6 +160,7 @@ function add_check(line,   f) {
 function read_results(file,   line, tag, p, f, n, i, j, t) {
     CHK_N = 0; SET_N = 0; ID_N = 0; X_N = 0; XT_N = 0; H_N = 0; IT_N = 0; ST_N = 0; V_N = 0
     RUN_SET = 0; ACC_SET = 0; IDN_SET = 0; EST_SET = 0; TRIGGERS = 0
+    MASTER_KEPT = TX_KEPT = 0
     if (file == "") return
     while ((getline line < file) > 0) {
         sub(/\r$/, "", line)
@@ -173,6 +174,9 @@ function read_results(file,   line, tag, p, f, n, i, j, t) {
             RUN_ID = round_even(to_number(f[1])); RUN_MODE = f[2]; RUN_STATUS = f[3]; RUN_STARTED = f[4]
             RUN_FINISHED = f[5]; RUN_SECONDS = to_number(f[6]); RUN_DATABASE = f[7]; RUN_VERSION = f[8]
             RUN_ERROR = (n >= 10) ? f[9] : ""
+        } else if (tag == "ANON_R_CONFIG") {
+            MASTER_KEPT = (line ~ /"mask_bank_account_details"[[:space:]]*:[[:space:]]*"N"/)
+            TX_KEPT = (line ~ /"mask_transaction_bank_details"[[:space:]]*:[[:space:]]*"N"/)
         } else if (tag == "ANON_R_SETTING") {
             split_fields(line, f, 0)
             SET_N++
@@ -267,7 +271,7 @@ function object_column(o) { sub(/ .*$/, "", o); return o }
 # TABLES_NOT_HERE, COLUMNS_NOT_HERE), the switches off (OFF_N, OFF[]), the
 # translations (RECORDED, REUSED) and the verdict a run is expected to end
 # with (EXPECTED).
-function compute_figures(   i, s, counted, k, col, freeTables, changed, codeRows, reviewCols, notHereTables, drift, name) {
+function compute_figures(   i, s, counted, k, col, freeTables, changed, codeRows, reviewCols, notHereTables, drift, name, key, keyOn, keyOff) {
     FREE_COLUMNS = 0; IDS_COLUMNS = 0; LABELS_COLUMNS = 0; ATTRS_COLUMNS = 0
     FREE_ROWS = 0; IDS_ROWS = 0; LABELS_ROWS = 0; ATTRS_ROWS = 0
     FREE_MS = 0; IDS_MS = 0; LABELS_MS = 0; ATTRS_MS = 0
@@ -276,12 +280,27 @@ function compute_figures(   i, s, counted, k, col, freeTables, changed, codeRows
     FIG_ROWS = 0; FIG_TABLES = 0; FIG_XPARTIES = 0; NOT_HERE = 0; TABLES_NOT_HERE = 0; COLUMNS_NOT_HERE = 0
     OFF_N = 0; RECORDED = 0; REUSED = 0; EXPECTED = "PASS"
 
+    # A column a switch keeps as it is - every step on it DISABLED - is not
+    # worked on, so it is not one of the columns of the work. A step is on
+    # one column (its object up to the first space) or, for labels and
+    # attributes, on one group: table.[rule/category].
+    for (i = 1; i <= ST_N; i++) {
+        s = ST_PHASE[i]
+        if (s != "NULL_OUT" && s != "CODE" && s != "DESCRIPTION" && s != "SELF_CODE" && s != "DERIVE") continue
+        key = s SUBSEP tolower(object_column(ST_OBJECT[i]))
+        if (ST_STATUS[i] == "DISABLED") keyOff[key] = 1
+        else if (ST_STATUS[i] != "SKIPPED") keyOn[key] = 1
+    }
     for (i = 1; i <= IT_N; i++) {
         if (IT_STATE[i] != "HERE") continue
-        if (IT_RULE[i] == "NULL_OUT") FREE_COLUMNS++
-        else if (IT_RULE[i] == "CODE") IDS_COLUMNS++
-        else if (IT_RULE[i] == "DESCRIPTION") LABELS_COLUMNS++
-        else if (IT_RULE[i] == "SELF_CODE") ATTRS_COLUMNS++
+        s = IT_RULE[i]
+        if (s == "NULL_OUT" || s == "CODE" || s == "DERIVE") key = s SUBSEP tolower(IT_TABLE[i] "." IT_COLUMN[i])
+        else key = s SUBSEP tolower(IT_TABLE[i] ".[" s "/" IT_CATEGORY[i] "]")
+        if ((key in keyOff) && !(key in keyOn)) continue
+        if (s == "NULL_OUT") FREE_COLUMNS++
+        else if (s == "CODE") IDS_COLUMNS++
+        else if (s == "DESCRIPTION") LABELS_COLUMNS++
+        else if (s == "SELF_CODE" || s == "DERIVE") ATTRS_COLUMNS++
     }
     # Free text is emptied table by table: the tables its statements worked
     # on, as the live line counts them.
@@ -297,7 +316,7 @@ function compute_figures(   i, s, counted, k, col, freeTables, changed, codeRows
         if (s == "NULL_OUT") { FREE_MS += ST_MS[i]; if (counted) FREE_ROWS += ST_ROWS[i] }
         else if (s == "CODE") { IDS_MS += ST_MS[i]; if (counted) { IDS_ROWS += ST_ROWS[i]; IDS_X += ST_X[i] } }
         else if (s == "DESCRIPTION") { LABELS_MS += ST_MS[i]; if (counted) LABELS_ROWS += ST_ROWS[i] }
-        else if (s == "SELF_CODE") { ATTRS_MS += ST_MS[i]; if (counted) ATTRS_ROWS += ST_ROWS[i] }
+        else if (s == "SELF_CODE" || s == "DERIVE") { ATTRS_MS += ST_MS[i]; if (counted) ATTRS_ROWS += ST_ROWS[i] }
         else continue
         if (counted && ST_ROWS[i] > 0) changed[tolower(object_table(ST_OBJECT[i]))] = 1
         if (s == "CODE" && ST_STATUS[i] != "SKIPPED" && ST_STATUS[i] != "DISABLED") {
@@ -333,6 +352,8 @@ function compute_figures(   i, s, counted, k, col, freeTables, changed, codeRows
         if (SET_DESC[i] == "N") OFF[++OFF_N] = name " labels"
         if (SET_ATTR[i] == "N") OFF[++OFF_N] = name " attributes"
     }
+    if (MASTER_KEPT) OFF[++OFF_N] = "Master bank details"
+    if (TX_KEPT) OFF[++OFF_N] = "Transaction IBAN/RIB"
     drift = IDN_SET ? IDN_DRIFT : 0
     if (REVIEW_ROWS > 0 || drift > 0) EXPECTED = "REVIEW REQUIRED"
     else if (OFF_N > 0) EXPECTED = "INCOMPLETE"
@@ -349,7 +370,8 @@ function switches_off(   i, s) {
 # checks were made (VP_CHECKED), failed, hold values for review, were
 # switched off and were skipped.
 function verify_parts(   names, keys, n, k, i, part, rows) {
-    n = split("SETUP IDENTITY RESIDUAL FREETEXT LABELS MAPPING SETTINGS", keys, " ")
+    n = split("SETUP IDENTITY RESIDUAL FREETEXT BANK_DETAILS LABELS MAPPING SETTINGS", keys, " ")
+    names["BANK_DETAILS"] = "Synthetic bank details"
     names["SETUP"] = "Run to verify"; names["IDENTITY"] = "Identities and translations"
     names["RESIDUAL"] = "Identifier columns"; names["FREETEXT"] = "Free text"
     names["LABELS"] = "Labels and attributes"; names["MAPPING"] = "Mapping integrity"
@@ -365,7 +387,7 @@ function verify_parts(   names, keys, n, k, i, part, rows) {
         VP_CHECKED[VP_N] = 0; VP_FAILED[VP_N] = 0; VP_REVIEW[VP_N] = 0; VP_OFF[VP_N] = 0; VP_SKIPPED[VP_N] = 0
         for (i = 1; i <= V_N; i++) {
             if (V_PART[i] != part || V_STATUS[i] == "INFO" || V_STATUS[i] == "WARN") continue
-            if (V_STATUS[i] != "SKIP") VP_CHECKED[VP_N]++
+            if (V_STATUS[i] != "SKIP" && V_STATUS[i] != "DISABLED") VP_CHECKED[VP_N]++
             if (V_STATUS[i] == "FAIL") VP_FAILED[VP_N]++
             if (V_STATUS[i] == "REVIEW") VP_REVIEW[VP_N]++
             if (V_STATUS[i] == "DISABLED") VP_OFF[VP_N]++

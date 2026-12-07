@@ -28,11 +28,17 @@ clones (section 5).
   and account numbers out of tracked files. Never commit `epf/05_*.md`, `epf/06_*.md`,
   `epf/07_*.md`, `epf/EPF-session-Handover.md`, or any SQL file that names a client. Commit
   only when the user asks. On 2026-12-07 the user asked to commit everything on main for now,
-  and to keep only what the release needs once testing is complete. Left out of that commit:
-  the four notes above; `epf/sql/verify_e2c_keyvalue.sql` and `verify_e2c_refs.sql`, which
-  name instances; `unofficial docs/EPF-Anonymization/03_*.md` and `04_*.md`, which name an
-  instance and the user's work id; and the 16 `op/` and `config/` files that were changed
-  before that session.
+  and to keep only what the release needs once testing is complete. The commit is 3e573c4.
+  Then the user asked to push OP as well: "everything so i can clone this, run it without
+  anything missing". The 16 `op/` and `config/` files changed before that session, and
+  `op/sql/run/status.sql`, were committed after 3e573c4, and all of it was pushed. A clone
+  of main runs OP and EPF. The only files left out are the ones that name clients:
+  - the four notes above;
+  - `epf/sql/verify_e2c_keyvalue.sql` and `verify_e2c_refs.sql`, which name instances;
+  - `unofficial docs/EPF-Anonymization/03_*.md` and `04_*.md`, which name an instance and the
+    user's work id.
+
+  None of these is needed for a run.
 - The user wants an EPF-only launcher in the style of OP's `op/run_op_anonymization.sh`, not
   a combined OP+EPF script. No CSV-driven parts ("no need"). The package lists have no
   generator: gaps are found by checking a clone after a run, then added to the inventory.
@@ -79,7 +85,7 @@ clones (section 5).
   - Exit codes: 0, 2 (FAIL), 3 (REVIEW), 4 (DISABLED); 1 means it could not run.
   - The wrapper runs it at the end of every run.
 
-## 3. What this workspace changed (committed on main on 2026-12-07, except section 1)
+## 3. What this workspace changed (committed and pushed on 2026-12-07, except section 1)
 
 Review section 3, by item number:
 

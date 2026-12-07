@@ -73,6 +73,10 @@ $script:SqlPlus     = $null
 $script:Children    = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
 $script:ReadyMarker = 'ANON_SESSION_READY'
 $script:ConnectTimeoutS = 120
+# A monitor that does not answer a progress query within this many seconds is
+# waited for; after LiveGiveUpS seconds of silence the live view is given up.
+$script:PollTimeoutS = 60
+$script:LiveGiveUpS = 600
 # Errors printed by a CONNECT that succeeded: a password about to expire.
 $script:ConnectWarnings = 'ORA-28002|ORA-28011'
 
@@ -187,8 +191,8 @@ OP Anonymization
   Replaces the client data of the OP schema, on a restored copy of the
   database, with safe values: the codes of entities, portfolios,
   counterparties and bank accounts get a generated replacement (E_, P_, T_,
-  X_, CB_) everywhere they are used, labels and attributes are masked with
-  it, and free text is emptied. What is covered is listed in
+  X_, CB_) everywhere they are used, labels and attributes are anonymized
+  with it, and free text is emptied. What is covered is listed in
   config\inventory_op.csv; what is switched on, in config\anonymization.ini.
 
 Usage
@@ -411,9 +415,9 @@ function Read-Answer {
 }
 
 function Read-YesNoAnswer {
-    param([string]$Prompt, [string]$Default = 'y')
+    param([string]$Prompt, [string]$Default = 'y', [string]$Choices = $Default)
     while ($true) {
-        $answer = Read-Prompt ($Prompt + ' [' + $Default + ']')
+        $answer = Read-Prompt ($Prompt + ' [' + $Choices + ']')
         if ($null -eq $answer) { Stop-AtQuestion $Prompt }
         if ($answer.Trim() -eq '') { $answer = $Default }
         $value = ConvertTo-YesNo $answer
@@ -631,12 +635,16 @@ function Get-ScriptLine {
 # with a marker after it: sqlplus prints the marker once the CONNECT has
 # finished, whether it succeeded or not. Returns Ok, Error (the ORA- or SP2-
 # line of a CONNECT that failed), and the session: Process, Pending (the line
-# being read), Errors (its standard error), Output (every line it printed).
+# being read), Errors (its standard error), Output (every line it printed),
+# Await (the marker of a command that timed out, whose answer is still to
+# come), AwaitLines (what was read of it) and AwaitSince (when the first one
+# timed out).
 function Open-Session {
     param($Login, [string]$Name)
     $process = Start-SqlProcess
     $session = [pscustomobject]@{ Name = $Name; Login = $Login; Process = $process; Pending = $null;
                                   Errors = $process.StandardError.ReadToEndAsync(); Ended = $false; Ok = $false; Error = '';
+                                  Await = $null; AwaitLines = $null; AwaitSince = $null;
                                   Output = (New-Object 'System.Collections.Generic.List[string]') }
     $process.StandardInput.WriteLine((Get-ConnectLine $Login))
     $process.StandardInput.WriteLine('PROMPT ' + $script:ReadyMarker)
@@ -694,7 +702,11 @@ function Close-Session {
 # view), and Ctrl+C is read meanwhile; without $OnWait (the monitor's own
 # commands) the keys are left for the wait that called it. A session that
 # ends before the marker (its connection lost, sqlplus ended) sets Ended.
-# $TimeoutS: 0 waits as long as the command takes.
+# $TimeoutS: 0 waits as long as the command takes. A command that times out
+# is not lost: the session keeps its marker in Await and the lines read so
+# far in AwaitLines, and the rest of its answer is taken up later
+# (Receive-LateAnswer). A command sent meanwhile drops that answer, up to its
+# marker, and reads its own.
 function Invoke-SessionCommand {
     param($Session, [string[]]$Commands, [scriptblock]$OnWait = $null, [int]$TimeoutS = 0)
     if ($Session.Ended -or $Session.Process.HasExited) {
@@ -720,7 +732,8 @@ function Invoke-SessionCommand {
                 break
             }
             if ($line -eq $marker) { break }
-            $lines.Add($line)
+            if ($null -eq $Session.Await) { $lines.Add($line) }
+            elseif ($line -eq $Session.Await) { $Session.Await = $null }
             $Session.Output.Add($line)
         }
         if ($script:StopKeys -and $null -ne $OnWait) { Test-StopKey }
@@ -729,10 +742,45 @@ function Invoke-SessionCommand {
             $next = (Get-Date).AddSeconds(2)
         }
         if ((Get-Date) -ge $deadline) {
+            if ($null -eq $Session.AwaitSince) { $Session.AwaitSince = Get-Date }
+            $Session.Await = $marker
+            $Session.AwaitLines = $lines
             throw (New-Object System.TimeoutException(('The ' + $Session.Name + ' session did not answer within ' + $TimeoutS + ' s.')))
         }
     }
+    $Session.Await = $null
+    $Session.AwaitSince = $null
+    $Session.AwaitLines = $null
     return ,$lines.ToArray()
+}
+
+# The rest of the answer to a command that timed out: reads what the session
+# prints, for a second at most, and keeps it with the lines read before.
+# Done is true when the answer is through - Lines are then all of it - or the
+# session ended; false while the database is still busy with it.
+function Receive-LateAnswer {
+    param($Session)
+    $until = (Get-Date).AddSeconds(1)
+    while ((Get-Date) -lt $until) {
+        if ($null -eq $Session.Pending) { $Session.Pending = $Session.Process.StandardOutput.ReadLineAsync() }
+        if (-not $Session.Pending.Wait(250)) { break }
+        $line = $Session.Pending.Result
+        $Session.Pending = $null
+        if ($null -eq $line) {
+            $Session.Ended = $true
+            return [pscustomobject]@{ Done = $true; Lines = [string[]]@() }
+        }
+        $Session.Output.Add($line)
+        if ($line -eq $Session.Await) {
+            $all = $Session.AwaitLines.ToArray()
+            $Session.Await = $null
+            $Session.AwaitSince = $null
+            $Session.AwaitLines = $null
+            return [pscustomobject]@{ Done = $true; Lines = $all }
+        }
+        $Session.AwaitLines.Add($line)
+    }
+    return [pscustomobject]@{ Done = $false; Lines = [string[]]@() }
 }
 
 # One script in a session of its own: connect, run, EXIT. Returns ExitCode
@@ -916,8 +964,11 @@ function Request-Stop {
 }
 
 # One look at the run (poll.sql in the monitor session): the steps logged
-# since the last look, where the run is now. A monitor that does not answer is
-# given up: the live view stops, the run goes on.
+# since the last look, where the run is now. A monitor that does not answer
+# within PollTimeoutS is not given up at once - a database busy with the run
+# can be slow to answer: the live view pauses and goes on when the answer
+# comes (Receive-LateAnswer), and is given up after LiveGiveUpS seconds of
+# silence. The run goes on either way.
 function Update-LiveView {
     param([string]$Mode = 'RUN')
     $state = $script:Run
@@ -925,20 +976,46 @@ function Update-LiveView {
         Show-FlowStatus $null
         return
     }
+    $monitor = $state.Monitor
     $poll = [pscustomobject]@{ Progress = $null; LongOp = $null; Verify = @{} }
     # poll.sql returns 500 rows of the log at most: read on until it is
     # caught up.
     $batch = 500
+    if ($null -ne $monitor.Await) {
+        # A poll the database has not answered yet: not asked again until it
+        # has. Its answer is read when it comes, like any other.
+        $late = Receive-LateAnswer $monitor
+        if (-not $late.Done) {
+            $silent = ((Get-Date) - $monitor.AwaitSince).TotalSeconds
+            if ($silent -ge $script:LiveGiveUpS) {
+                $state.Live = $false
+                Write-Out (' The live view stops: the database has not answered for ' + (Format-Clock $silent) + '. The run goes on.') 'Yellow'
+                Write-Out (' To look at the run from another window: ' + (Get-StatusCommand $state)) 'Yellow'
+            }
+            Show-FlowStatus $null
+            return
+        }
+        if ($monitor.Ended) {
+            $state.Live = $false
+            Write-Out ' The live view stops: its session ended. The run goes on.' 'Yellow'
+            return
+        }
+        $batch = Read-PollLines $late.Lines $poll
+    }
     while ($batch -ge 500) {
         $command = Get-ScriptLine (Join-Path $script:RunSqlDir 'poll.sql') @([string]$state.RunId, [string]$state.LastStep, $Mode)
         try {
-            $lines = Invoke-SessionCommand $state.Monitor @($command) -TimeoutS 60
+            $lines = Invoke-SessionCommand $monitor @($command) -TimeoutS $script:PollTimeoutS
         } catch {
-            $state.Live = $false
-            Write-Out (' The live view stops: ' + $_.Exception.Message + ' The run goes on.') 'Yellow'
+            if (-not $state.PauseNoted) {
+                $state.PauseNoted = $true
+                Write-Out (' The live view pauses: the database did not answer within ' + $script:PollTimeoutS + ' s (it is busy). The run goes on, and the live view with it once the database answers.') 'Yellow'
+                Write-Out (' To look at the run from another window: ' + (Get-StatusCommand $state)) 'Yellow'
+            }
+            Show-FlowStatus $null
             return
         }
-        if ($state.Monitor.Ended) {
+        if ($monitor.Ended) {
             $state.Live = $false
             Write-Out ' The live view stops: its session ended. The run goes on.' 'Yellow'
             return
@@ -946,6 +1023,12 @@ function Update-LiveView {
         $batch = Read-PollLines $lines $poll
     }
     Show-FlowStatus $poll
+}
+
+# The command that shows where a run is, for another window.
+function Get-StatusCommand {
+    param($State)
+    return ('sqlplus op@' + $State.Tns + ' @op\sql\run\status.sql ' + $State.RunId)
 }
 
 # The lines of one poll: the steps go to the screen's accounts as they come;
@@ -1009,7 +1092,7 @@ function Write-Manifest {
     $m.Add('database=' + $State.Database)
     $m.Add('connect=' + $State.Tns)
     foreach ($key in (Get-SwitchKeys)) { $m.Add($key.ToLowerInvariant() + '=' + $State.Settings[$key]) }
-    foreach ($key in @('APPROVE_STRUCTURE_ONLY_ACCOUNTS', 'PARALLEL_DEGREE', 'FAIL_ON_MISSING_OBJECT', 'CUSTOM_INVENTORY')) {
+    foreach ($key in @('MASK_BANK_ACCOUNT_DETAILS', 'MASK_TRANSACTION_BANK_DETAILS', 'APPROVE_STRUCTURE_ONLY_ACCOUNTS', 'PARALLEL_DEGREE', 'FAIL_ON_MISSING_OBJECT', 'CUSTOM_INVENTORY')) {
         $m.Add($key.ToLowerInvariant() + '=' + $State.Settings[$key])
     }
     $m.Add('inventory_items=' + $State.Inventory.Items)
@@ -1110,10 +1193,32 @@ function Get-Settings {
             Write-Out ('   ' + $name + ', ' + $what + ' - the columns it covers:')
             if ($columns.Count -eq 0) { Write-Out '       none in the inventory: nothing would change' 'DarkGray' }
             foreach ($c in $columns) { Write-Out ('       ' + $c) 'DarkGray' }
-            $s[$key] = Read-YesNoAnswer ('Mask ' + $name.ToLowerInvariant() + ' ' + $what)
+            $s[$key] = Read-YesNoAnswer ('Anonymize ' + $name.ToLowerInvariant() + ' ' + $what)
         } else {
             $s[$key] = Read-YesNoAnswer ('Rename ' + $name.ToLowerInvariant() + ' codes')
         }
+    }
+
+    if ($interactive) {
+        Write-Ask 'Bank statement identifiers'
+        Write-Out '   WARNING: Original BBAN, RIB, IBAN and SWIFT tag 25 values may be needed to troubleshoot bank statements.' 'Yellow'
+        Write-Out '   N keeps sensitive originals for that group. Y anonymizes them in this copy. Press Enter for Y.' 'Yellow'
+        Write-Out '   Account master: BBAN, RIB and IBAN check digits of the accounts, and SWIFT tag 25.' 'Yellow'
+        Write-Out '   Transactions: counterparty IBAN/RIB of payments and imports, and the account numbers of bank statements and payment files.' 'Yellow'
+    }
+    foreach ($pair in @(
+        @('MASK_BANK_ACCOUNT_DETAILS', 'Replace account-master BBAN/RIB and check digits and clear SWIFT tag 25?'),
+        @('MASK_TRANSACTION_BANK_DETAILS', 'Clear counterparty IBAN/RIB in transactions, and account numbers in bank statements and payment files?'))) {
+        $key = $pair[0]
+        if ($interactive) {
+            $s[$key] = Read-YesNoAnswer $pair[1] 'y' 'Y/n'
+        } else {
+            if (-not (Test-Given $s $key)) { Exit-Tool $script:ExitError ("/auto requires an explicit $key=y or n in config\anonymization.ini.") }
+            $value = ConvertTo-YesNo ([string]$s[$key])
+            if ($null -eq $value) { Exit-Tool $script:ExitError ("$key must be y or n.") }
+            $s[$key] = $value
+        }
+        if ($s[$key] -eq 'n') { Write-Out ("   $key=n: retained for troubleshooting; sensitive values remain.") 'Yellow' }
     }
 
     # Settings with a default, never asked.
@@ -1284,13 +1389,23 @@ function Invoke-Run {
     $state.InventorySql = New-InventorySql $baseRows $customRows
     $loadErrors = @()
     $sql = @($state.InventorySql)
-    for ($i = 0; $i -lt $sql.Count; $i += 100) {
-        $part = $sql[$i..([Math]::Min($i + 99, $sql.Count - 1))]
-        $out = Invoke-SessionCommand $worker (@('WHENEVER SQLERROR CONTINUE') + $part)
+    # One round trip per statement: on a slow link the load takes minutes, so
+    # the screen says what is going on, and how far.
+    $total = @($sql | Where-Object { $_ -like 'INSERT *' }).Count
+    $loaded = 0
+    $onLoad = { Show-StatusText ('   Inventory          loading ' + (Format-Count $loaded) + ' of ' + (Format-Count $total) + ' items ' +
+                                 (Format-Clock ((Get-Date) - $started).TotalSeconds)) }
+    & $onLoad
+    for ($i = 0; $i -lt $sql.Count; $i += 25) {
+        $part = $sql[$i..([Math]::Min($i + 24, $sql.Count - 1))]
+        $out = Invoke-SessionCommand $worker (@('WHENEVER SQLERROR CONTINUE') + $part) $onLoad
         $loadErrors += @($out | Where-Object { $_ -match 'ORA-\d{5}|SP2-\d{4}' })
+        $loaded += @($part | Where-Object { $_ -like 'INSERT *' }).Count
+        if ($script:StopAsked) { Exit-Tool $script:ExitStopped 'Stopped before the run began. Nothing in OP was changed.' }
     }
     $lines = Invoke-SessionCommand $worker @((Get-ScriptLine (Join-Path $script:SqlDir '21_validate_inventory.sql')),
-                                             (Get-ScriptLine (Join-Path $script:RunSqlDir 'inventory.sql')))
+                                             (Get-ScriptLine (Join-Path $script:RunSqlDir 'inventory.sql'))) {
+        Show-StatusText ('   Inventory          checking that each item can be used ' + (Format-Clock ((Get-Date) - $started).TotalSeconds)) }
     $state.Report.AddRange([string[]]@($lines | Where-Object { $_ -notmatch '^ANON_' }))
     Show-Lines $lines -Detail
     $inv = @($lines | Where-Object { $_ -like 'ANON_INVENTORY|*' } | Select-Object -First 1)
@@ -1335,7 +1450,8 @@ function Invoke-Run {
     $runMode = 'EXECUTE'
     if ($dry) { $runMode = 'DRYRUN' }
     $startArgs = @($runMode) + @((Get-SwitchKeys) | ForEach-Object { $Settings[$_] }) +
-                 @($Settings['PARALLEL_DEGREE'], $Settings['FAIL_ON_MISSING_OBJECT'], $Settings['APPROVE_STRUCTURE_ONLY_ACCOUNTS'])
+                 @($Settings['PARALLEL_DEGREE'], $Settings['FAIL_ON_MISSING_OBJECT'], $Settings['APPROVE_STRUCTURE_ONLY_ACCOUNTS'],
+                   $Settings['MASK_BANK_ACCOUNT_DETAILS'], $Settings['MASK_TRANSACTION_BANK_DETAILS'])
     $lines = Invoke-Worker @((Get-ScriptLine (Join-Path $script:RunSqlDir 'start.sql') $startArgs))
     $result = Get-ScriptResult $lines
     $runLine = @($lines | Where-Object { $_ -like 'ANON_RUN|*' } | Select-Object -First 1)

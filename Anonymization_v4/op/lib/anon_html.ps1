@@ -84,7 +84,7 @@ function Get-HtmlBar {
 function Get-ColumnFigures {
     param($Item, [object[]]$Steps, [object[]]$Verify)
     $name = $Item.Table + '.' + $Item.Column
-    $phase = @{ 'CODE' = 'CODE'; 'NULL_OUT' = 'NULL_OUT'; 'DESCRIPTION' = 'DESCRIPTION'; 'SELF_CODE' = 'SELF_CODE' }[$Item.Rule]
+    $phase = $Item.Rule
     $fig = [pscustomobject]@{ Rows = 0.0; X = 0.0; Ms = 0.0; Review = 0.0; Statuses = @(); Shared = $false; Check = '' }
     foreach ($s in $Steps) {
         if ($s.Phase -ne $phase) { continue }
@@ -92,7 +92,7 @@ function Get-ColumnFigures {
         if ($phase -eq 'CODE') {
             $mine = (($s.Object -replace ' .*$', '') -eq $name)
         } elseif ($s.Object -match ('^' + [regex]::Escape($Item.Table) + '\.\[([^\]]*)\]')) {
-            $cols = @($Matches[1].Split(',') | ForEach-Object { ($_ -replace '\(masked\)$', '').Trim() })
+            $cols = @($Matches[1].Split(',') | ForEach-Object { ($_ -replace '\(anonymized\)$', '').Trim() })
             $mine = ($cols -contains $Item.Column)
             if ($mine -and $cols.Count -gt 1) { $fig.Shared = $true }
         } elseif ($s.Object -eq $name) {
@@ -107,7 +107,7 @@ function Get-ColumnFigures {
     $rank = @{ 'FAIL' = 5; 'REVIEW' = 4; 'DISABLED' = 3; 'WARN' = 2; 'PASS' = 1; 'SKIP' = 0; 'INFO' = 0 }
     $best = -1
     foreach ($v in $Verify) {
-        if ($v.Part -ne 'RESIDUAL' -and $v.Part -ne 'FREETEXT' -and $v.Part -ne 'LABELS') { continue }
+        if ($v.Part -notin @('RESIDUAL','FREETEXT','LABELS','BANK_DETAILS')) { continue }
         if (($v.Check -replace ' .*$', '') -ne $name) { continue }
         $r = 0
         if ($rank.ContainsKey($v.Status)) { $r = $rank[$v.Status] }
@@ -270,8 +270,8 @@ function Write-HtmlReport {
         $rows = @()
         foreach ($w in @(@('Free text emptied', $fig.Free.Columns, $fig.Free.Rows, '-', $fig.Free.Ms),
                          @('Identifiers renamed', $fig.Ids.Columns, $fig.Ids.Rows, (& $N $fig.Ids.X), $fig.Ids.Ms),
-                         @('Labels masked', $fig.Labels.Columns, $fig.Labels.Rows, '-', $fig.Labels.Ms),
-                         @('Attributes masked', $fig.Attrs.Columns, $fig.Attrs.Rows, '-', $fig.Attrs.Ms))) {
+                         @('Labels anonymized', $fig.Labels.Columns, $fig.Labels.Rows, '-', $fig.Labels.Ms),
+                         @('Attributes anonymized', $fig.Attrs.Columns, $fig.Attrs.Rows, '-', $fig.Attrs.Ms))) {
             $row = @($w[0], [string]$w[1], (& $N $w[2]), $w[3])
             if (-not $dry) { $row += (Format-Clock ($w[4] / 1000)) }
             $rows += ,$row
@@ -282,11 +282,11 @@ function Write-HtmlReport {
             $rows += ,$row
         }
         $title = 'What was done'
-        $note = 'Columns: those of the inventory in this database. Free text: the rows that had a value, in ' + $fig.Free.Tables +
+        $note = 'Columns: those of the inventory in this database, without the ones a switch keeps as they are. Free text: the rows that had a value, in ' + $fig.Free.Tables +
                 ' tables, one statement per table. ' + $fig.Ids.NoClient + ' identifier columns held no client code.'
         if ($dry) {
             $title = 'What a run would change'
-            $note = 'Columns: those of the inventory in this database. Rows: what the count found; a run changes the same rows unless the data changes in between. Free text: the rows with a value, in ' +
+            $note = 'Columns: those of the inventory in this database, without the ones a switch keeps as they are. Rows: what the count found; a run changes the same rows unless the data changes in between. Free text: the rows with a value, in ' +
                     $fig.Free.Tables + ' tables.'
         } elseif ($status -ne 'COMPLETED') {
             $title = 'What was done before the run ended'
@@ -299,6 +299,7 @@ function Write-HtmlReport {
         $li = New-Object System.Text.StringBuilder
         foreach ($p in (Get-VerifyParts $r)) {
             $pill = Get-HtmlPill 'ok' 'Pass'
+            if ($p.Part -ne 'SETTINGS' -and $p.Checked -eq 0 -and $p.Off -gt 0) { $pill = Get-HtmlPill 'warn' 'Off' }
             $text = (& $N $p.Checked) + ' checked'
             if ($p.Part -eq 'SETTINGS') {
                 if ($p.Off -gt 0) { $pill = Get-HtmlPill 'warn' 'Off'; $text = $p.Off.ToString() + ' protections switched off' }
@@ -308,6 +309,7 @@ function Write-HtmlReport {
             } elseif ($p.Review -gt 0) {
                 $pill = Get-HtmlPill 'warn' 'Review'; $text = $text + '; ' + $p.Review + ' hold values left for review'
             }
+            if ($p.Part -ne 'SETTINGS' -and $p.Off -gt 0) { $text = $text + '; ' + $p.Off + ' kept as they are' }
             if ($p.Skipped -gt 0) { $text = $text + '; ' + $p.Skipped + ' not in this database' }
             $null = $li.Append('<li>' + $pill + ' <strong>' + $p.Name + '</strong> <span class="muted">' + (ConvertTo-HtmlText $text) + '</span></li>')
         }
@@ -423,8 +425,11 @@ function Write-HtmlReport {
     if ($r.Settings.Count -gt 0) {
         $rows = @()
         $word = @{ 'Y' = 'yes'; 'N' = '<strong>no</strong>' }
+        $bankWord = @{ 'Y' = 'anonymized'; 'N' = '<strong>kept for troubleshooting</strong>' }
         foreach ($s in $r.Settings) { $rows += ,@($script:CategoryNames[$s.Category], $word[$s.Id], $word[$s.Desc], $word[$s.Attr]) }
-        $rows += ,@('Free text', 'always emptied', '', '')
+        $rows += ,@('Other free text', 'always emptied', '', '')
+        $rows += ,@('Master bank details', $bankWord[$m['mask_bank_account_details']], '', '')
+        $rows += ,@('Transaction IBAN/RIB', $bankWord[$m['mask_transaction_bank_details']], '', '')
         $options = 'APPROVE_STRUCTURE_ONLY_ACCOUNTS=' + $m['approve_structure_only_accounts'] + ', PARALLEL_DEGREE=' + $m['parallel_degree'] +
                    ', FAIL_ON_MISSING_OBJECT=' + $m['fail_on_missing_object'] + ', CUSTOM_INVENTORY=' + $m['custom_inventory'] +
                    ' (' + $m['inventory_site'] + ' items)'
@@ -501,7 +506,7 @@ function Write-HtmlReport {
     # Folded: every column, what is not here, the text outputs.
     $here = @($r.Items | Where-Object { $_.State -eq 'HERE' })
     if ($here.Count -gt 0 -and $r.Steps.Count -gt 0) {
-        $what = @{ 'CODE' = 'identifier'; 'NULL_OUT' = 'free text'; 'DESCRIPTION' = 'label'; 'SELF_CODE' = 'attribute' }
+        $what = @{ 'CODE' = 'identifier'; 'NULL_OUT' = 'free text'; 'DESCRIPTION' = 'label'; 'SELF_CODE' = 'attribute'; 'DERIVE' = 'synthetic bank detail' }
         $rows = @()
         foreach ($i in $here) {
             $cf = Get-ColumnFigures $i $r.Steps $r.Verify

@@ -8,7 +8,9 @@
 # Keep additions here rather than in inventory_op.csv: this file survives an
 # upgrade of the shipped inventory.
 #
-# A row here also OVERRIDES the shipped inventory for the same table and column.
+# A row here also OVERRIDES the shipped inventory for the same table and column
+# - every shipped row of that column, when it carries several (see [only-if:
+# ...] below): repeat the ones you keep.
 # This file is parsed second, so its rule and category win - which is how a
 # wrong classification in inventory_op.csv gets corrected without editing it.
 #
@@ -16,8 +18,15 @@
 # FORMAT: table_name,column_name,rule,category,source,notes
 #
 #   Lines starting with # are ignored. Blank lines are ignored.
-#   Case-insensitive. Do NOT put commas in the notes field.
+#   Case-insensitive. The notes are everything after the fifth comma, so they
+#   may hold commas.
 #   Leave 'source' as CUSTOM so these rows are identifiable in reports.
+#
+#   Options, in square brackets at the start of the notes: [no-harvest],
+#   [only-where: ...], [only-if: <col> in (<v>, <v>)], [pipe: PARTY] and
+#   [group: <col>]. They are described in inventory_op.csv. [only-if: ...]
+#   limits a CODE or NULL_OUT row to some rows of its table, and lets a column
+#   carry several rows - one for each kind of row.
 #
 # RULE      what happens to the column
 # --------  ------------------------------------------------------------------
@@ -171,37 +180,22 @@ compte_banque,groupe_3,SELF_CODE,BANK_ACCOUNT,CUSTOM,grouping
 
 
 # ============================================================================
-# NOT COVERED YET - BIC components and bank account numbers
+# BANK IDENTIFIER CODES
 # ============================================================================
-# These columns of OP are anonymized by the EPF anonymization, after it has
-# built its mapping of BIC components; this inventory does not cover them.
-# They need two rules the engine does not have:
-#   COMPOSITE  a BIC is bank(4) + country(2) + location(2) + branch(3), and
-#              each component must map the same way everywhere it appears
-#   DERIVE     an account number must stay format-valid, so it cannot be
-#              emptied or replaced with a code - it has to be generated
-# The lines stay commented out until the engine has these rules. Once active,
-# they are to be gated by switches that are off by default, so that a site
-# that anonymizes only OP is not surprised by them.
+# The BIC of transactions (tiers_swift), the four parts of the BIC of a party
+# (tiers, val_third_party) and the bank identifiers held as attributes of a
+# party or an account (affilie_code) are covered by inventory_op.csv,
+# section 7B: CODE rows of category BIC, BIC_BANK, BIC_LOCATION, BIC_BRANCH.
+# They are always on, and a bank is the same replacement in every table. The
+# country of a BIC is kept; a branch XXX is kept.
 #
-# BIC components on op.tiers. 'XXX' in branch_code means head office and is
-# kept.
-# tiers,bank_code,COMPOSITE,BIC_BANK,CUSTOM,BIC bank code
-# tiers,iso_country_code,COMPOSITE,BIC_COUNTRY,CUSTOM,BIC country code
-# tiers,location_code,COMPOSITE,BIC_LOCATION,CUSTOM,BIC location code
-# tiers,branch_code,COMPOSITE,BIC_BRANCH,CUSTOM,BIC branch code - XXX kept
+# A column of your own that holds a whole BIC takes the category BIC; one that
+# holds a part of it takes BIC_BANK, BIC_LOCATION or BIC_BRANCH:
+# site_statement,bic,CODE,BIC,CUSTOM,BIC of the bank that sent the statement
+# site_party,bank_code,CODE,BIC_BANK,CUSTOM,bank part of the BIC
 #
-# Account numbers on op.compte_banque.
-# compte_banque,numero_banque,DERIVE,ACCOUNT,CUSTOM,bank number
-# compte_banque,numero_guichet,DERIVE,ACCOUNT,CUSTOM,branch number
-# compte_banque,numero_compte,DERIVE,ACCOUNT,CUSTOM,account number
-# compte_banque,numero_cle,DERIVE,ACCOUNT,CUSTOM,account key
-# compte_banque,cle_iban,DERIVE,ACCOUNT,CUSTOM,IBAN key
-# compte_banque,swift_tag25,NULL_OUT,NONE,CUSTOM,
-#
-# compte_banque.code_bban is listed in inventory_op.csv as CODE,BANK_ACCOUNT,
-# but a BBAN is a 23-character account string, never a compte_banque code: the
-# rule matches no row, and the column keeps its account numbers. It needs the
-# DERIVE rule too.
-# compte_banque,code_bban,DERIVE,ACCOUNT,CUSTOM,account number string
+# Bank account numbers (BBAN, RIB, IBAN check digits, SWIFT tag 25) and the
+# counterparty IBAN/RIB of transactions are covered by inventory_op.csv and
+# follow the two bank-statement choices of the run (MASK_BANK_ACCOUNT_DETAILS,
+# MASK_TRANSACTION_BANK_DETAILS). They are not set here.
 # ----------------------------------------------------------------------------

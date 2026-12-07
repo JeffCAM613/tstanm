@@ -12,7 +12,7 @@
 --       <ent> <ptf> <cpty> <unclassified> <acct>                    (rename IDs) \
 --       <ent_desc> <ptf_desc> <cpty_desc> <uncl_desc> <acct_desc>   (labels) \
 --       <ent_attr> <ptf_attr> <cpty_attr> <uncl_attr> <acct_attr>   (attributes) \
---       <parallel> <fail_on_missing> <approve_structure_only> <inventory_data_file>
+--       <parallel> <fail_on_missing> <approve_structure_only> <inventory_data_file> <mask_master> <mask_transactions>
 --
 -- Parameters
 --   &1  ORACLE_SID                  &14 ANONYMIZE_COUNTERPARTY_DESCRIPTION
@@ -59,6 +59,8 @@ DEFINE parallel_degree = &22
 DEFINE fail_missing    = &23
 DEFINE approve_struct  = &24
 DEFINE inventory_data  = &25
+DEFINE mask_master     = &26
+DEFINE mask_tx         = &27
 
 SET ECHO OFF
 SET VERIFY OFF
@@ -164,7 +166,9 @@ BEGIN
       p_bank_account_attr      => '&attr_account',
       p_parallel_degree        => '&parallel_degree',
       p_fail_on_missing        => '&fail_missing',
-      p_approve_structure_only => '&approve_struct');
+      p_approve_structure_only => '&approve_struct',
+      p_mask_master_details    => '&mask_master',
+      p_mask_tx_details        => '&mask_tx');
 
    op.anon_engine.start_run;
 END;

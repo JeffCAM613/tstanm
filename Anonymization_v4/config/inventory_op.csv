@@ -59,10 +59,16 @@
 #                 unless the column's [group: ...] settles it.
 #   NODE_ROLE     structure.code and structure.pere only. Each node takes the
 #                 translation of its own role (account node / party node);
-#                 a folder row named after a client takes its client's (see
-#                 [folders: ...]); any other node keeps its code - not
+#                 every no-screen folder keeps its code and label. Other
+#                 configuration nodes also keep their codes - not
 #                 reported, a screen that is not a party or an account says
 #                 so. pere takes what its parent node in the SAME tree became.
+#   BIC           a whole bank identifier code (8 or 11 characters).
+#   BIC_BANK, BIC_LOCATION, BIC_BRANCH
+#                 one part of a BIC, in a column of its own. A BIC is no
+#                 identity: its replacement has the shape of the original, is
+#                 the same in every table, and is recorded in
+#                 anon_meta.component_map. Always on (section 7B).
 #
 # CATEGORY on a DESCRIPTION or SELF_CODE row - who owns the row:
 #   PARTY / BANK_ACCOUNT / NODE_ROLE (structure), or one party category
@@ -77,22 +83,31 @@
 #   [no-harvest]   CODE,PARTY or CODE,BANK_ACCOUNT. The column holds other
 #                  codes too (a BBAN, an IBAN, a condition code): a value that
 #                  is no identity stays as it is, and is not captured as the
-#                  code of a deleted master.
+#                  code of a deleted master. A value that equals an original
+#                  of the OTHER domain (a condition named after a bank account)
+#                  stays too; the verification counts it as information.
 #   [only-where: <col> in <table>.<col> where <col> = <value>]
 #                  CODE. Only the rows whose <col> names a <table> row with
 #                  that value hold identifiers. The other rows are not renamed,
 #                  not read for codes, not checked.
+#   [only-if: <col> in (<v>, <v>, ...)]   or   [only-if: <col> not in (...)]
+#                  CODE and NULL_OUT. The rule applies only to the rows of this
+#                  table whose <col> is, or is not, one of the values (compared
+#                  without regard to case); the other rows are left as they
+#                  are. A column can carry several rows of this file - a party
+#                  row and a bank-account row, or a CODE row and a NULL_OUT
+#                  row - when each has one of these, so that each acts on rows
+#                  of its own. A site row replaces EVERY row of its column:
+#                  repeat each one you keep.
+#   [pipe: PARTY] or [pipe: BANK_ACCOUNT]
+#                  CODE,PARTY and CODE,BANK_ACCOUNT. A value may be two codes
+#                  joined by | (an account and its entity): the part before
+#                  takes the column's own domain, the part after the domain
+#                  named here.
 #   [group: <col>] CODE,MIXED. Rows with the same <col> hold one kind of code:
 #                  a value that is a party AND an account takes the kind of its
 #                  group's other values. A group of both kinds, or of none, is
 #                  left for review.
-#   [folders: <tree> <tree> ...]
-#                  structure.code. The structure trees whose folder rows - rows
-#                  with no screen - are named after clients: a folder row whose
-#                  code is a party or account identifier is renamed with it
-#                  (the party's translation first), and its label with it. The
-#                  text of every OTHER folder row, in any tree, is free text and
-#                  emptied. Trees not listed keep their folder codes.
 # A misspelt option, or one on the wrong kind of column, stops the run before
 # anything changes. A site changes a column's options by repeating its line in
 # inventory_op_custom.csv.
@@ -112,16 +127,20 @@
 # The switches do NOT filter this file by table. They act per identity, by its
 # category:
 #
-#   CODE         457 rows   ANONYMIZE_<CATEGORY> - an identity whose renaming
-#                           is off keeps its original code in every column.
+#   CODE         516 rows   ANONYMIZE_<CATEGORY> - an identity whose renaming
+#                           is off keeps its original code in every column. The
+#                           BIC rows (17, in sections 7B and 7C) are no identity: always on.
 #   DESCRIPTION    3 rows   ANONYMIZE_<CATEGORY>_DESCRIPTION
 #   SELF_CODE      5 rows   ANONYMIZE_<CATEGORY>_ATTRIBUTES
-#   NULL_OUT      95 rows   Never optional. Free text is the highest-risk
+#   NULL_OUT     283 rows   Never optional. Free text is the highest-risk
 #                           category and the least useful to preserve. A NOT
 #                           NULL column gets the marker ANONYMIZED instead.
+#                           The account numbers of the transaction bank details
+#                           (histo_operation, import_operation, IRC_*, SPEC_*) follow
+#                           MASK_TRANSACTION_BANK_DETAILS.
 #
 # The three switches of a category are independent: labels and attributes can
-# be masked while the identifier itself is kept.
+# be anonymized while the identifier itself is kept.
 #
 # To exclude a specific table or column, comment its line out here. That is the
 # per-column control; the switches are the per-category control.
@@ -150,13 +169,12 @@ table_name,column_name,rule,category,source,notes
 #
 # structure holds BOTH kinds of node - a party node on the w_tiers screen, an
 # account node on the w_compte_banque screen - so neither of its code columns
-# can have one domain. NODE_ROLE types each row by its own role, and a folder
-# row of the trees listed by [folders: ...] by the client it is named after.
+# can have one domain. NODE_ROLE uses the node's screen, not its text.
 # pere takes exactly what the parent node of the SAME tree became - (structure,
 # code) is unique, and every pere has its parent in its own tree. A node on
 # any other screen keeps its code.
 # ============================================================================
-structure,code,CODE,NODE_ROLE,BASE,[folders: Entite Compte Tiers Compta Compta_Ato] Each node takes its own role's translation
+structure,code,CODE,NODE_ROLE,BASE,Only w_tiers and w_compte_banque nodes are renamed; no-screen folders are configuration
 structure,pere,CODE,NODE_ROLE,BASE,What the parent node of the same tree became
 tiers,code,CODE,PARTY,BASE,
 tiers,entite_pere,CODE,PARTY,BASE,
@@ -166,10 +184,17 @@ tiers,tiers_federateur,CODE,PARTY,BASE,
 tiers,tiers_conso2,CODE,PARTY,BASE,
 tiers,tiers_conso3,CODE,PARTY,BASE,
 compte_banque,code,CODE,BANK_ACCOUNT,BASE,
-# KNOWN GAP, not covered by this row: a BBAN is an account NUMBER, never a
-# compte_banque.code, so this lookup cannot match and the column keeps real
-# account numbers. Needs a field-specific rule - see inventory_op_custom.csv.
-compte_banque,code_bban,CODE,BANK_ACCOUNT,BASE,[no-harvest] Never matches - BBAN values need their own rule
+# Account details of the master: a BBAN, RIB or IBAN key is an account NUMBER,
+# never a compte_banque.code, so they are generated (DERIVE), not looked up.
+# They follow the run's choice MASK_BANK_ACCOUNT_DETAILS: Y replaces them with
+# synthetic, format-valid values; N keeps the originals for troubleshooting.
+compte_banque,code_bban,DERIVE,BANK_ACCOUNT,BASE,Synthetic account details when selected; not a KTP code
+compte_banque,numero_banque,DERIVE,BANK_ACCOUNT,BASE,Synthetic bank number
+compte_banque,numero_guichet,DERIVE,BANK_ACCOUNT,BASE,Synthetic branch number
+compte_banque,numero_compte,DERIVE,BANK_ACCOUNT,BASE,Synthetic account number
+compte_banque,numero_cle,DERIVE,BANK_ACCOUNT,BASE,RIB check digits
+compte_banque,cle_iban,DERIVE,BANK_ACCOUNT,BASE,IBAN check digits
+compte_banque,swift_tag25,NULL_OUT,NONE,BASE,Optional account-master bank statement identifier
 compte_banque,agence,CODE,PARTY,BASE,
 compte_banque,banque,CODE,PARTY,BASE,
 compte_banque,entite,CODE,PARTY,BASE,
@@ -208,6 +233,7 @@ compte_regle_liv,depositaire,CODE,PARTY,BASE,
 compte_regle_liv,compte,CODE,BANK_ACCOUNT,BASE,
 compte_titre,depositaire,CODE,PARTY,BASE,
 compte_titre,entite,CODE,PARTY,BASE,
+conditions_echelle,condition,CODE,PARTY,BASE,[no-harvest] The interest-scale condition of a scale: a condition named after a party was renamed, so this follows it; one named after a bank account is a configuration name and stays
 contrat,emetteur,CODE,PARTY,BASE,
 contrat_cadre,entite,CODE,PARTY,BASE,
 contrat_cadre,federateur,CODE,PARTY,BASE,
@@ -222,10 +248,11 @@ deposit_pere,portefeuille_depo,CODE,PARTY,BASE,
 echelle,entite_mere,CODE,PARTY,BASE,
 echelle,portefeuille_mere,CODE,PARTY,BASE,
 echelle,compte_reglement,CODE,BANK_ACCOUNT,BASE,
-echelle_condition,code,CODE,PARTY,BASE,[no-harvest] Interest-scale condition codes - not parties
-echelle_cond_date,condition,CODE,PARTY,BASE,[no-harvest] Interest-scale condition codes - not parties
+echelle,condition,CODE,PARTY,BASE,[no-harvest] The interest-scale condition a scale points at: a condition named after a party was renamed, so the scale follows it; one named after a bank account is a configuration name and stays
+echelle_condition,code,CODE,PARTY,BASE,[no-harvest] Interest-scale condition: named after a party it is renamed; named after a bank account it is a configuration name and stays
+echelle_cond_date,condition,CODE,PARTY,BASE,[no-harvest] Interest-scale condition: named after a party it is renamed; named after a bank account it is a configuration name and stays
 echelle_compte,compte,CODE,BANK_ACCOUNT,BASE,
-echelle_marge,condition,CODE,PARTY,BASE,[no-harvest] Interest-scale condition codes - not parties
+echelle_marge,condition,CODE,PARTY,BASE,[no-harvest] Interest-scale condition: named after a party it is renamed; named after a bank account it is a configuration name and stays
 fifo_solde_depo,compensateur,CODE,PARTY,BASE,
 fifo_solde_depo,depositaire,CODE,PARTY,BASE,
 fifo_solde_depo,portefeuille,CODE,PARTY,BASE,
@@ -274,6 +301,16 @@ reglement_flux,tiers,CODE,PARTY,BASE,
 reglement_flux,compte,CODE,BANK_ACCOUNT,BASE,
 reglement_regle,banque,CODE,PARTY,BASE,
 reglement_regle,compte,CODE,BANK_ACCOUNT,BASE,
+# A perimeter: the codes of a view or table that each user group may see
+# (OUTIL.gf_secu_table_sql reads code for the nom_table of a screen). Only the
+# perimeters of parties and of accounts hold identifiers. Those of currencies
+# (op.devise, op.vue_devise), operation posts (op.vue_operation_poste),
+# accounting accounts (op.compte_compta) and menus (op.param_menu) hold
+# configuration - a currency or a post can be named like a party - and are not
+# listed, so they are left as they are. A perimeter of accounts names an account
+# alone, or with its entity: account|entity. nom_table is compared in capitals.
+secu_table,code,CODE,PARTY,BASE,[only-if: nom_table in (op.epf_entity, op.tiers, op.vue_tiers, op.vue_tiers_fin, op.vue_tiers_reg, op.vue_tiers_portf, op.vue_tiers_filiale, op.vue_entite, op.vue_entite_fin, op.vue_entite_reg, op.vue_entite_bud, op.vue_portefeuille, op.vue_depositaire, web_cash_entity, web_reports_entity)] Perimeters of parties
+secu_table,code,CODE,BANK_ACCOUNT,BASE,[only-if: nom_table in (op.epf_entity_acc_sec, op.vue_compte_banque)] [pipe: PARTY] Perimeters of bank accounts - a value may be an account followed by its entity
 spread_breakdown,portfolio,CODE,PARTY,BASE,
 spread_breakdown,entity,CODE,PARTY,BASE,
 spread_breakdown,issuer,CODE,PARTY,BASE,
@@ -320,10 +357,23 @@ ventiler_reg_liv,contrepartie,CODE,PARTY,BASE,
 ventiler_reg_liv,portefeuille,CODE,PARTY,BASE,
 vue_affilie_tiers,code_ref,CODE,PARTY,BASE,
 vue_affilie_compte,code_ref,CODE,BANK_ACCOUNT,BASE,Bank-account codes
+# The entity an attribute belongs to: an entity code, or ALL. [no-harvest] keeps ALL as it is.
+affilie_code,entite,CODE,PARTY,BASE,[no-harvest] An entity code, or ALL
 ventiler_compte,valeur_1,CODE,MIXED,BASE,[group: code] MIXED - a breakdown value: party or bank-account codes. Each breakdown holds one kind
 ventiler_compte,valeur_2,CODE,MIXED,BASE,[group: code] MIXED - a breakdown value: party or bank-account codes. Each breakdown holds one kind
 ventiler_compte,valeur_3,CODE,MIXED,BASE,[group: code] MIXED - a breakdown value: party or bank-account codes. Each breakdown holds one kind
 ventiler_compte,valeur_4,CODE,MIXED,BASE,[group: code] MIXED - a breakdown value: party or bank-account codes. Each breakdown holds one kind
+# A breakdown criterion (ventiler_critere): the same kind of columns as ventiler_compte - party and
+# bank-account codes, with other values among them (an accounting account, a flow type) that no
+# identifier equals and so stay as they are. critere of the breakdown W_LOGO is a logo file name
+# that names the client: not renamed here, anonymized in section 8l.
+ventiler_critere,critere,CODE,MIXED,BASE,[only-if: code not in (W_LOGO)] [group: code] MIXED - a breakdown criterion: party or bank-account codes. Each breakdown holds one kind
+ventiler_critere,valeur_1,CODE,MIXED,BASE,[group: code] MIXED - a breakdown value: party or bank-account codes. Each breakdown holds one kind
+ventiler_critere,valeur_2,CODE,MIXED,BASE,[group: code] MIXED - a breakdown value: party or bank-account codes. Each breakdown holds one kind
+ventiler_critere,valeur_3,CODE,MIXED,BASE,[group: code] MIXED - a breakdown value: party or bank-account codes. Each breakdown holds one kind
+ventiler_critere,valeur_4,CODE,MIXED,BASE,[group: code] MIXED - a breakdown value: party or bank-account codes. Each breakdown holds one kind
+ventiler_critere,valeur_5,CODE,MIXED,BASE,[group: code] MIXED - a breakdown value: party or bank-account codes. Each breakdown holds one kind
+ventiler_critere,valeur_6,CODE,MIXED,BASE,[group: code] MIXED - a breakdown value: party or bank-account codes. Each breakdown holds one kind
 virement_compte,compte,CODE,BANK_ACCOUNT,BASE,
 
 # ============================================================================
@@ -336,6 +386,7 @@ histo_compta,tiers,CODE,PARTY,BASE,
 histo_compta,entite,CODE,PARTY,BASE,
 histo_compta,portefeuille,CODE,PARTY,BASE,
 histo_compta_solde,entite,CODE,PARTY,BASE,
+histo_courrier,tiers,CODE,PARTY,BASE,
 histo_courtage,tiers,CODE,PARTY,BASE,
 histo_couverture,tiers_deposit,CODE,PARTY,BASE,
 histo_couverture,tiers_reception,CODE,PARTY,BASE,
@@ -350,6 +401,10 @@ histo_evenement,contrepartie,CODE,PARTY,BASE,
 histo_evenement,depositaire,CODE,PARTY,BASE,
 histo_evenement,entity_corresp1,CODE,PARTY,BASE,
 histo_evenement,entity_corresp2,CODE,PARTY,BASE,
+histo_evenement,cpty_account,CODE,BANK_ACCOUNT,BASE,
+histo_evenement,entity_account,CODE,BANK_ACCOUNT,BASE,
+histo_evenement,cpty_corresp1,CODE,PARTY,BASE,
+histo_evenement,cpty_corresp2,CODE,PARTY,BASE,
 histo_facture,entite,CODE,PARTY,BASE,
 histo_facture,tiers,CODE,PARTY,BASE,
 histo_fifo_solde,portefeuille,CODE,PARTY,BASE,
@@ -367,6 +422,7 @@ histo_liv_solde,entite,CODE,PARTY,BASE,
 histo_livraison,entite,CODE,PARTY,BASE,
 histo_livraison,tiers,CODE,PARTY,BASE,
 histo_livraison,portefeuille,CODE,PARTY,BASE,
+histo_livraison,cpty_custodian,CODE,PARTY,BASE,
 histo_matiere,entite,CODE,PARTY,BASE,
 histo_matiere,tiers,CODE,PARTY,BASE,
 histo_matiere,portefeuille,CODE,PARTY,BASE,
@@ -396,7 +452,20 @@ histo_operation,compte_tiers,CODE,BANK_ACCOUNT,BASE,Bank-account codes
 histo_operation,compte_filiale,CODE,BANK_ACCOUNT,BASE,Bank-account codes
 histo_operation,compte_tiers_2,CODE,BANK_ACCOUNT,BASE,Bank-account codes
 histo_operation,compte_entite_2,CODE,BANK_ACCOUNT,BASE,Bank-account codes
-histo_operation,tiers_iban_compte,CODE,BANK_ACCOUNT,BASE,[no-harvest] IBAN or account numbers - not compte_banque codes
+histo_operation,tiers_iban_compte,NULL_OUT,NONE,BASE,Optional counterparty transaction bank details
+histo_operation,tiers_iban_pays,NULL_OUT,NONE,BASE,IBAN country
+histo_operation,tiers_iban_cle,NULL_OUT,NONE,BASE,IBAN check digits
+histo_operation,tiers_rib_banque,NULL_OUT,NONE,BASE,RIB bank
+histo_operation,tiers_rib_guichet,NULL_OUT,NONE,BASE,RIB branch
+histo_operation,tiers_rib_compte,NULL_OUT,NONE,BASE,RIB account
+histo_operation,tiers_rib_cle,NULL_OUT,NONE,BASE,RIB check digits
+import_operation,tiers_iban_compte,NULL_OUT,NONE,BASE,Optional counterparty transaction bank details
+import_operation,tiers_iban_pays,NULL_OUT,NONE,BASE,IBAN country
+import_operation,tiers_iban_cle,NULL_OUT,NONE,BASE,IBAN check digits
+import_operation,tiers_rib_banque,NULL_OUT,NONE,BASE,RIB bank
+import_operation,tiers_rib_guichet,NULL_OUT,NONE,BASE,RIB branch
+import_operation,tiers_rib_compte,NULL_OUT,NONE,BASE,RIB account
+import_operation,tiers_rib_cle,NULL_OUT,NONE,BASE,RIB check digits
 histo_parapheur,filiale,CODE,PARTY,BASE,
 histo_parapheur_det,filiale,CODE,PARTY,BASE,
 histo_position_tr,entite,CODE,PARTY,BASE,
@@ -535,6 +604,7 @@ cm_bkstmt_file_config,collator,CODE,PARTY,BASE,
 cm_bkstmt_file_config,bank,CODE,PARTY,BASE,
 cm_bsi_bank_statement,entity,CODE,PARTY,BASE,
 cm_bsi_bank_statement,bank_account,CODE,BANK_ACCOUNT,BASE,
+cm_bsi_bank_statement,bank,CODE,PARTY,BASE,
 cm_cash_concent_accounts,entity,CODE,PARTY,BASE,
 cm_cash_concent_accounts,account,CODE,BANK_ACCOUNT,BASE,
 cm_cash_concent_accounts,bank,CODE,PARTY,BASE,
@@ -666,6 +736,240 @@ tp_wv_transition_rule,entity,CODE,PARTY,BASE,
 tp_wv_transition_rule,counterparty,CODE,PARTY,BASE,
 
 # ============================================================================
+# SECTION 7B - BANK IDENTIFIER CODES (BIC)
+# ============================================================================
+# ALWAYS replaced - no switch. A BIC names a bank, and the bank is the client's.
+# Each bank gets one replacement of the same shape, the same in every table
+# (anon_meta.component_map), so a BIC reads the same wherever it is written:
+#   BIC           a whole BIC, 8 or 11 characters. A value that is no BIC - a RIB
+#                 typed in the field, a BIC with a space in it - is anonymized as it
+#                 is, keeping its length and the kind of each character.
+#   BIC_BANK      the bank part (4 letters or digits; tiers.bank_code also holds
+#                 3-letter codes such as BDF, which keep their length)
+#   BIC_LOCATION  the location part (2)
+#   BIC_BRANCH    the branch part (3); XXX, the primary office, is kept
+# Kept on purpose: the country of a BIC (tiers.iso_country_code, characters 5
+# and 6 of a whole BIC). With the bank and the location replaced it names no
+# bank; the country of the account stays readable in compte_banque.code_paysiso,
+# and a BIC from another country than its account would only look inconsistent.
+# The application needs a two-letter country to rebuild a bank's BIC, not the
+# real one: a choice, not a requirement. tiers.op_bicplus is a key into the
+# public SWIFT directory (bicplus), which holds no client data.
+# ============================================================================
+histo_operation,tiers_swift,CODE,BIC,BASE,BIC of the counterparty, as found on the payment
+import_operation,tiers_swift,CODE,BIC,BASE,BIC of the counterparty, as found on the payment
+histo_mouvement,bic_code,CODE,BIC,BASE,BIC of the bank of the movement
+tiers,bank_code,CODE,BIC_BANK,BASE,Bank part of the BIC of the party
+tiers,location_code,CODE,BIC_LOCATION,BASE,Location part of the BIC of the party
+tiers,branch_code,CODE,BIC_BRANCH,BASE,Branch part of the BIC of the party - XXX is kept
+val_third_party,bank_code,CODE,BIC_BANK,BASE,Bank part of the BIC of the party
+val_third_party,location_code,CODE,BIC_LOCATION,BASE,Location part of the BIC of the party
+val_third_party,branch_code,CODE,BIC_BRANCH,BASE,Branch part of the BIC of the party - XXX is kept
+# The attributes of a party or an account that hold a bank identifier. The ABA
+# routing numbers are digits: they are anonymized as a value that is no BIC.
+affilie_code,description,CODE,BIC,BASE,[only-if: attribut in (CODE_BIC, ASWI, CSWI, BIC, ADR_CRI, CC, Code, swift, ABA)] Bank identifier held as an attribute
+
+# ============================================================================
+# SECTION 7C - PAYMENT STAGING, IMPORT LOG AND BANK STATEMENT TABLES
+#              (SPEC_*, IRC_*)
+# ============================================================================
+# Where the application stages the payment files it reads (SPEC_*) and stores
+# the bank statements it receives (IRC_*, MT940/MT942). They repeat the parties,
+# accounts, names, addresses and account numbers of what they carry, so every
+# rule is used here and the tables are listed together:
+#   entity, account, bank and branch codes   CODE: the identity's replacement
+#   BICs                                     CODE,BIC (section 7B)
+#   names, addresses, references, file names, the raw lines of a file, remittance
+#   text and statement narratives            NULL_OUT: always
+#   account numbers (BBAN, RIB, IBAN key, the :25: account of a statement)
+#                                            NULL_OUT: with the client's choice
+#                                            for the transaction bank details
+# Kept: amounts, dates, currencies, status flags, the technical ids of the
+# platforms and the names of the application's own objects.
+# A table that is not on the database is skipped: most of these exist only where
+# payment files and statements are loaded. Their columns are those of the
+# databases they were seen on; a column of your own goes in the custom file.
+# ============================================================================
+
+# --- FX trades imported from FXall. The deal data (currency pair, direction,
+#     tenor, type), the labels of the first seven user fields, the technical
+#     ids (uti, pmsid, pomsid, blockticketid), the status message and
+#     counterparty (the bank mnemonics are the same as the affilie_code
+#     attribute FXALL_COP, which the import reads) are kept.
+spec_fxall,fundid,NULL_OUT,NONE,BASE,Company of the client with its FXall domain
+spec_fxall,traderid,NULL_OUT,NONE,BASE,Trader - an email address
+spec_fxall,remarks,NULL_OUT,NONE,BASE,Free text
+spec_fxall,user_field_1_value,NULL_OUT,NONE,BASE,Free value of a user field: counterparty, client name, contract number
+spec_fxall,user_field_2_value,NULL_OUT,NONE,BASE,Free value of a user field
+spec_fxall,user_field_3_value,NULL_OUT,NONE,BASE,Free value of a user field
+spec_fxall,user_field_4_value,NULL_OUT,NONE,BASE,Free value of a user field
+spec_fxall,user_field_5_value,NULL_OUT,NONE,BASE,Free value of a user field
+spec_fxall,user_field_6_value,NULL_OUT,NONE,BASE,Free value of a user field
+spec_fxall,user_field_7_value,NULL_OUT,NONE,BASE,Free value of a user field
+spec_fxall,user_field_8_value,NULL_OUT,NONE,BASE,Free value of a user field
+spec_fxall,user_field_9_value,NULL_OUT,NONE,BASE,Free value of a user field
+spec_fxall,user_field_10_value,NULL_OUT,NONE,BASE,Free value of a user field
+spec_fxall,user_field_11_value,NULL_OUT,NONE,BASE,Free value of a user field
+spec_fxall,user_field_12_value,NULL_OUT,NONE,BASE,Free value of a user field
+# The names of the user fields 1 to 7 are the labels the client configured. The
+# others are not configured: what they hold - a contract number was seen - is data.
+spec_fxall,user_field_8_name,NULL_OUT,NONE,BASE,Not a configured label: holds data
+spec_fxall,user_field_9_name,NULL_OUT,NONE,BASE,Not a configured label: holds data
+spec_fxall,user_field_10_name,NULL_OUT,NONE,BASE,Not a configured label: holds data
+spec_fxall,user_field_11_name,NULL_OUT,NONE,BASE,Not a configured label: holds data
+spec_fxall,user_field_12_name,NULL_OUT,NONE,BASE,Not a configured label: holds data
+
+# --- The report parameters a user chose last. Only the parameters that name
+#     an entity or an account hold codes; the dates, currencies, hypotheses and
+#     flags are kept. The rows of the two rules are told apart by the parameter.
+spec_listevaleur,valeur,CODE,PARTY,BASE,[only-if: code in (COMP_BUDGET_ENTITE, HYPOBT_CRE_ENTITE, HYPOBT_CRE_ENT_OK, HYPOBT_SUP_ENTITE, PREV_BUDGET_ENTITE)] The entity chosen in a budget report
+spec_listevaleur,valeur,CODE,BANK_ACCOUNT,BASE,[only-if: code in (PREV_BUDGET_CPTES_EXCLUS)] The accounts left out of a budget report
+
+# --- The log of the imports and of the procedures that write to it. The error
+#     text holds what failed, and EPF_UTILS.GetDataHashCode writes the whole row
+#     it was hashing into it. objlog (the procedure) and userlog (the login) stay.
+spec_trt_log,errmess,NULL_OUT,NONE,BASE,Error text - and the data row a procedure was handling
+spec_trt_log,machine,NULL_OUT,NONE,BASE,Name of the client machine
+
+# --- Payment lines staged from the files received.
+spec_reglement,entite_ktp,CODE,PARTY,BASE,
+spec_reglement,compte_ktp,CODE,BANK_ACCOUNT,BASE,
+spec_reglement,cpty_bank_bic,CODE,BIC,BASE,BIC of the counterparty bank
+spec_reglement,cpty_desc,NULL_OUT,NONE,BASE,Counterparty name
+spec_reglement,cpty_adr,NULL_OUT,NONE,BASE,Counterparty address
+spec_reglement,cpty_street,NULL_OUT,NONE,BASE,Counterparty address
+spec_reglement,cpty_postal_code,NULL_OUT,NONE,BASE,Counterparty address
+spec_reglement,cpty_town,NULL_OUT,NONE,BASE,Counterparty address
+spec_reglement,cpty_state,NULL_OUT,NONE,BASE,Counterparty address
+spec_reglement,cpty_bank_desc,NULL_OUT,NONE,BASE,Name of the counterparty bank
+spec_reglement,cpty_bank_adr,NULL_OUT,NONE,BASE,Address of the counterparty bank
+spec_reglement,cpty_bban,NULL_OUT,NONE,BASE,Counterparty account number
+spec_reglement,cpty_cle_iban,NULL_OUT,NONE,BASE,Counterparty IBAN check digits
+spec_reglement,ent_bban,NULL_OUT,NONE,BASE,Account number of the client
+spec_reglement,ent_cle_iban,NULL_OUT,NONE,BASE,IBAN check digits of the client account
+spec_reglement,ent_siret,NULL_OUT,NONE,BASE,Company registration number
+spec_reglement,remittance_info,NULL_OUT,NONE,BASE,Remittance text
+spec_reglement,ged,NULL_OUT,NONE,BASE,Reference of a document
+spec_reglement,creditor_cnpj,NULL_OUT,NONE,BASE,Company registration number of the creditor
+spec_reglement,beleto_nm,NULL_OUT,NONE,BASE,Name of the beneficiary
+spec_reglement,fichier,NULL_OUT,NONE,BASE,Name of the file received
+
+spec_afb320_csv,entite_ktp,CODE,PARTY,BASE,
+spec_afb320_csv,compte_ktp,CODE,BANK_ACCOUNT,BASE,
+spec_afb320_csv,cpty_bank_bic,CODE,BIC,BASE,BIC of the counterparty bank
+spec_afb320_csv,ent_siret,NULL_OUT,NONE,BASE,Company registration number
+spec_afb320_csv,cpty_desc,NULL_OUT,NONE,BASE,Counterparty name
+spec_afb320_csv,cpty_adr,NULL_OUT,NONE,BASE,Counterparty address
+spec_afb320_csv,cpty_bank_desc,NULL_OUT,NONE,BASE,Name of the counterparty bank
+spec_afb320_csv,cpty_bank_adr,NULL_OUT,NONE,BASE,Address of the counterparty bank
+spec_afb320_csv,cpty_bban,NULL_OUT,NONE,BASE,Counterparty account number
+spec_afb320_csv,cpty_cle_iban,NULL_OUT,NONE,BASE,Counterparty IBAN check digits
+spec_afb320_csv,remittance_info,NULL_OUT,NONE,BASE,Remittance text
+spec_afb320_csv,id_contrat_client,NULL_OUT,NONE,BASE,Contract of the client
+spec_afb320_csv,org_file,NULL_OUT,NONE,BASE,Name of the original file
+spec_afb320_csv,fichier,NULL_OUT,NONE,BASE,Name of the file received
+
+spec_afb160_csv,entite_ktp,CODE,PARTY,BASE,
+spec_afb160_csv,compte_ktp,CODE,BANK_ACCOUNT,BASE,
+spec_afb160_csv,ent_bban,NULL_OUT,NONE,BASE,Account number of the client
+spec_afb160_csv,cpty_bban,NULL_OUT,NONE,BASE,Counterparty account number
+spec_afb160_csv,ent_siret,NULL_OUT,NONE,BASE,Company registration number
+spec_afb160_csv,cpty_desc,NULL_OUT,NONE,BASE,Counterparty name
+spec_afb160_csv,cpty_adr,NULL_OUT,NONE,BASE,Counterparty address
+spec_afb160_csv,desc_transac,NULL_OUT,NONE,BASE,Description of the transaction
+spec_afb160_csv,fichier,NULL_OUT,NONE,BASE,Name of the file received
+
+spec_reglement_afb160,entite_ktp,CODE,PARTY,BASE,
+spec_reglement_afb160,compte_ktp,CODE,BANK_ACCOUNT,BASE,
+spec_reglement_afb160,nom_do,NULL_OUT,NONE,BASE,Name of the ordering party
+spec_reglement_afb160,id_do,NULL_OUT,NONE,BASE,Identifier of the ordering party
+spec_reglement_afb160,beneficiaire,NULL_OUT,NONE,BASE,Name of the beneficiary
+spec_reglement_afb160,domiciliation6,NULL_OUT,NONE,BASE,Bank and branch of the beneficiary
+spec_reglement_afb160,libelle6,NULL_OUT,NONE,BASE,Payment label
+spec_reglement_afb160,numero_guichet_do,NULL_OUT,NONE,BASE,RIB branch of the ordering party
+spec_reglement_afb160,numero_compte_do,NULL_OUT,NONE,BASE,RIB account of the ordering party
+spec_reglement_afb160,numero_banque_do,NULL_OUT,NONE,BASE,RIB bank of the ordering party
+spec_reglement_afb160,num_guichet_benef,NULL_OUT,NONE,BASE,RIB branch of the beneficiary
+spec_reglement_afb160,num_compte_benef,NULL_OUT,NONE,BASE,RIB account of the beneficiary
+spec_reglement_afb160,num_banque_benef,NULL_OUT,NONE,BASE,RIB bank of the beneficiary
+spec_reglement_afb160,fichier,NULL_OUT,NONE,BASE,Name of the file received
+
+spec_reglement_afb320,entite_ktp,CODE,PARTY,BASE,
+spec_reglement_afb320,compte_ktp,CODE,BANK_ACCOUNT,BASE,
+spec_reglement_afb320,bic_bqe_benef5,CODE,BIC,BASE,BIC of the beneficiary bank
+spec_reglement_afb320,nom_emetteur3,NULL_OUT,NONE,BASE,Name of the issuer
+spec_reglement_afb320,siret_emetteur3,NULL_OUT,NONE,BASE,Company registration number of the issuer
+spec_reglement_afb320,id_cpt_debit3,NULL_OUT,NONE,BASE,Account debited
+spec_reglement_afb320,id_cpt_benef4,NULL_OUT,NONE,BASE,Account of the beneficiary
+spec_reglement_afb320,nom_benef4,NULL_OUT,NONE,BASE,Name of the beneficiary
+spec_reglement_afb320,adr_benef4,NULL_OUT,NONE,BASE,Address of the beneficiary
+spec_reglement_afb320,id_nat_benef4,NULL_OUT,NONE,BASE,National identifier of the beneficiary
+spec_reglement_afb320,nom_bqe_benef5,NULL_OUT,NONE,BASE,Name of the beneficiary bank
+spec_reglement_afb320,adr_bqe_benef5,NULL_OUT,NONE,BASE,Address of the beneficiary bank
+spec_reglement_afb320,id_contrat_client3,NULL_OUT,NONE,BASE,Contract of the client
+spec_reglement_afb320,fichier,NULL_OUT,NONE,BASE,Name of the file received
+
+spec_reglement_lot,entite_ktp,CODE,PARTY,BASE,
+spec_reglement_lot,portefeuille,CODE,PARTY,BASE,
+spec_reglement_lot,compte,CODE,BANK_ACCOUNT,BASE,
+spec_reglement_lot,fichier,NULL_OUT,NONE,BASE,Name of the file received
+spec_reglement_lot_afb160,entite_ktp,CODE,PARTY,BASE,
+spec_reglement_lot_afb160,compte,CODE,BANK_ACCOUNT,BASE,
+spec_reglement_lot_afb160,fichier,NULL_OUT,NONE,BASE,Name of the file received
+spec_reglement_lot_afb320,entite_ktp,CODE,PARTY,BASE,
+spec_reglement_lot_afb320,compte,CODE,BANK_ACCOUNT,BASE,
+spec_reglement_lot_afb320,fichier,NULL_OUT,NONE,BASE,Name of the file received
+
+# --- The raw lines of the files received, and what went wrong importing them.
+spec_fichier_afb160,ligne,NULL_OUT,NONE,BASE,A line of the payment file: names, accounts, amounts
+spec_fichier_afb160,fichier,NULL_OUT,NONE,BASE,Name of the file received
+spec_fichier_reglement,ligne,NULL_OUT,NONE,BASE,A line of the payment file: names, accounts, amounts
+spec_fichier_reglement,fichier,NULL_OUT,NONE,BASE,Name of the file received
+spec_log_erreur_import,liberreur,NULL_OUT,NONE,BASE,Error text of an import
+spec_log_erreur_import,ref_import,NULL_OUT,NONE,BASE,Reference of the payment in the file
+spec_log_erreur_import,fichier,NULL_OUT,NONE,BASE,Name of the file received
+spec_log_erreur_import,end_to_end_id,NULL_OUT,NONE,BASE,End-to-end id of the payment
+
+# --- Bank statements (MT940, MT942). The entity, account, bank and branch are
+#     codes of OP. The :25: account is an account number: the client's choice
+#     for the transaction bank details. The :86: text names counterparties and
+#     accounts: always emptied.
+irc_message,entity,CODE,PARTY,BASE,
+irc_message,account,CODE,BANK_ACCOUNT,BASE,
+irc_message,adrswift_bqemet,CODE,BIC,BASE,BIC of the sending bank
+irc_message,adrswift_bqtencpt,CODE,BIC,BASE,BIC of the bank holding the account
+irc_message,account_swift,NULL_OUT,NONE,BASE,Account number as the bank wrote it
+irc_message,account_info1,NULL_OUT,NONE,BASE,Account information of the statement
+irc_message,account_info2,NULL_OUT,NONE,BASE,Account information of the statement
+irc_message,account_info3,NULL_OUT,NONE,BASE,Account information of the statement
+irc_message,account_info4,NULL_OUT,NONE,BASE,Account information of the statement
+irc_message,account_info5,NULL_OUT,NONE,BASE,Account information of the statement
+irc_message,account_info6,NULL_OUT,NONE,BASE,Account information of the statement
+irc_statement,entity,CODE,PARTY,BASE,
+irc_statement,account,CODE,BANK_ACCOUNT,BASE,
+irc_statement,bank,CODE,PARTY,BASE,
+irc_statement,branch,CODE,PARTY,BASE,
+irc_statement,adrswift_bqemet,CODE,BIC,BASE,BIC of the sending bank
+irc_statement,adrswift_bqtencpt,CODE,BIC,BASE,BIC of the bank holding the account
+irc_statement,account_swift,NULL_OUT,NONE,BASE,Account number as the bank wrote it
+irc_statement,account_info1,NULL_OUT,NONE,BASE,Account information of the statement
+irc_statement,account_info2,NULL_OUT,NONE,BASE,Account information of the statement
+irc_statement,account_info3,NULL_OUT,NONE,BASE,Account information of the statement
+irc_statement,account_info4,NULL_OUT,NONE,BASE,Account information of the statement
+irc_statement,account_info5,NULL_OUT,NONE,BASE,Account information of the statement
+irc_statement,account_info6,NULL_OUT,NONE,BASE,Account information of the statement
+irc_statement,filenameexport,NULL_OUT,NONE,BASE,Name of the exported file
+irc_transaction,entity,CODE,PARTY,BASE,
+irc_transaction,account,CODE,BANK_ACCOUNT,BASE,
+irc_transaction,transaction_detail,NULL_OUT,NONE,BASE,Detail of the transaction
+irc_transaction,account_info1,NULL_OUT,NONE,BASE,Remittance text (:86:): names and account numbers
+irc_transaction,account_info2,NULL_OUT,NONE,BASE,Remittance text (:86:): names and account numbers
+irc_transaction,account_info3,NULL_OUT,NONE,BASE,Remittance text (:86:): names and account numbers
+irc_transaction,account_info4,NULL_OUT,NONE,BASE,Remittance text (:86:): names and account numbers
+irc_transaction,account_info5,NULL_OUT,NONE,BASE,Remittance text (:86:): names and account numbers
+irc_transaction,account_info6,NULL_OUT,NONE,BASE,Remittance text (:86:): names and account numbers
+
+# ============================================================================
 # SECTION 8 - FREE TEXT AND PII (NULL_OUT)
 # ============================================================================
 # ALWAYS erased. Not gated by any configuration flag.
@@ -682,6 +986,7 @@ histo_reglement,description,NULL_OUT,NONE,BASE,
 histo_reglement,groupe_1,NULL_OUT,NONE,BASE,
 histo_reglement,groupe_2,NULL_OUT,NONE,BASE,
 histo_reglement,groupe_3,NULL_OUT,NONE,BASE,
+histo_reglement,lib_mouvement,NULL_OUT,NONE,BASE,Bank statement label copied onto the payment line
 histo_operation,description,NULL_OUT,NONE,BASE,
 histo_operation,groupe_1,NULL_OUT,NONE,BASE,
 histo_operation,groupe_2,NULL_OUT,NONE,BASE,
@@ -789,6 +1094,98 @@ uaa_users,firstname,NULL_OUT,NONE,BASE,
 uaa_users,lastname,NULL_OUT,NONE,BASE,
 uaa_users,email,NULL_OUT,NONE,BASE,
 uaa_users,phone_number,NULL_OUT,NONE,BASE,
+
+# --- 8g. Mail and exception history: addresses, subjects and error texts of
+#     real people and messages. Nothing joins on them.
+histo_courrier,fax,NULL_OUT,NONE,BASE,
+histo_courrier,email_adress,NULL_OUT,NONE,BASE,Recipient email address
+histo_courrier,email_sender,NULL_OUT,NONE,BASE,Sender email address
+histo_courrier,mail_subject,NULL_OUT,NONE,BASE,
+param_courrier,email_adress,NULL_OUT,NONE,BASE,Recipient email address
+param_courrier,email_sender,NULL_OUT,NONE,BASE,Sender email address
+param_courrier,mail_subject,NULL_OUT,NONE,BASE,
+histo_xml,xml_content,NULL_OUT,NONE,BASE,Raw SWIFT or confirmation message (BLOB)
+histo_exception,exception_description,NULL_OUT,NONE,BASE,
+histo_exception,operator_note,NULL_OUT,NONE,BASE,
+histo_exception,operator,NULL_OUT,NONE,BASE,
+
+# --- 8h. Correspondent banks: free-text names and addresses. The columns that
+#     do not exist in a version of KTP are skipped.
+compte_banque,correspondant_1,NULL_OUT,NONE,BASE,
+compte_banque,correspondant_2,NULL_OUT,NONE,BASE,
+compte_banque,correspondant_3,NULL_OUT,NONE,BASE,
+compte_banque,correspondant_4,NULL_OUT,NONE,BASE,
+compte_banque,correspondant_5,NULL_OUT,NONE,BASE,
+histo_operation,correspondant_1,NULL_OUT,NONE,BASE,
+histo_operation,correspondant_2,NULL_OUT,NONE,BASE,
+histo_operation,correspondant_3,NULL_OUT,NONE,BASE,
+histo_operation,correspondant_4,NULL_OUT,NONE,BASE,
+histo_operation,correspondant_5,NULL_OUT,NONE,BASE,
+histo_operation,correspondant_6,NULL_OUT,NONE,BASE,
+histo_operation,correspondant_7,NULL_OUT,NONE,BASE,
+histo_operation,correspondant_8,NULL_OUT,NONE,BASE,
+histo_operation,correspondant_9,NULL_OUT,NONE,BASE,
+histo_operation,correspondant_10,NULL_OUT,NONE,BASE,
+import_operation,correspondant_1,NULL_OUT,NONE,BASE,
+import_operation,correspondant_2,NULL_OUT,NONE,BASE,
+import_operation,correspondant_3,NULL_OUT,NONE,BASE,
+import_operation,correspondant_4,NULL_OUT,NONE,BASE,
+import_operation,correspondant_5,NULL_OUT,NONE,BASE,
+import_operation,correspondant_6,NULL_OUT,NONE,BASE,
+import_operation,correspondant_7,NULL_OUT,NONE,BASE,
+import_operation,correspondant_8,NULL_OUT,NONE,BASE,
+import_operation,correspondant_9,NULL_OUT,NONE,BASE,
+import_operation,correspondant_10,NULL_OUT,NONE,BASE,
+
+# --- 8i. Bank statement narratives (CTI): the wording of each movement holds
+#     counterparty names and references. Always emptied; only the account
+#     numbers of statements follow the bank-statement choice of the run.
+cm_bsi_movement,wording,NULL_OUT,NONE,BASE,
+
+# --- 8j. Users and contacts. Names, emails, phones and passwords of real
+#     people. The logins (utilisateur.ldap_login and web_login, tp_users.code
+#     and federation_code) are kept on purpose: testers sign in with them.
+utilisateur,web_email,NULL_OUT,NONE,BASE,
+utilisateur,web_telephone,NULL_OUT,NONE,BASE,
+utilisateur,web_fax,NULL_OUT,NONE,BASE,
+utilisateur,web_password,NULL_OUT,NONE,BASE,
+utilisateur,web_matricule,NULL_OUT,NONE,BASE,Employee number
+tp_users,description,NULL_OUT,NONE,BASE,
+tp_users,firstname,NULL_OUT,NONE,BASE,
+tp_users,lastname,NULL_OUT,NONE,BASE,
+tp_users,email,NULL_OUT,NONE,BASE,
+batch_pere,notify_email,NULL_OUT,NONE,BASE,
+batch_fils,notify_email,NULL_OUT,NONE,BASE,
+tiers,code_bis,NULL_OUT,NONE,BASE,Secondary code - an alias of the party
+tiers,code_abrege,NULL_OUT,NONE,BASE,Short code of 4 characters - too narrow for a replacement
+
+# --- 8k. Audit trail and logs. They repeat what the screens hold: the old and new
+#     values of every change to a party or account (descriptions, addresses, RIB),
+#     the SQL a user ran, and the batch messages (file paths, entity names, IBAN).
+#     Always emptied: a change history is not needed to troubleshoot bank statements.
+histo_modif_ref,cle_unique,NULL_OUT,NONE,BASE,Key of the changed record - holds party and account codes; part of a unique key so each row takes its own id
+histo_modif_ref,ancienne_valeur,NULL_OUT,NONE,BASE,
+histo_modif_ref,nouvelle_valeur,NULL_OUT,NONE,BASE,
+histo_sql,query,NULL_OUT,NONE,BASE,SQL text with account codes in it
+histo_sql,id_host,NULL_OUT,NONE,BASE,Name of the client machine
+log_data,message,NULL_OUT,NONE,BASE,Batch messages: file paths, entity names, IBAN
+
+# --- 8l. Attributes of parties and accounts that identify a person or a company,
+#     and the one logo file name that names the client. Only the rows this
+#     scope selects are emptied: the other attributes of affilie_code are
+#     configuration (CODE_PAYS, FORME_JURI, APE, MOTIF_ECO, INST_PAR, FXALL_COP,
+#     SOURCE_RLV ...) and are kept. The attribute is compared in capitals.
+#     NOT NULL, so the marker ANONYMIZED is written. The bank identifier codes
+#     (CODE_BIC, ASWI, CSWI, BIC, CC, Code, ADR_CRI, swift) and the ABA routing numbers
+#     are not here: they follow the BIC rule (section 7B).
+#       names and legal identifiers   LIB_LONG SIRET N_SIRET SIREN TVA TVAINTRA RCS CAPITAL
+#                                     NNE N_EMETTEUR NUM_VIRT ID_CLIENT ID_ENTITE SOCIETE RCT_NUM Xml_Cnpj
+#       address lines                 ADR_COU1 .. ADR_COU5
+#       contacts                      CONTA_NOM CONTA_PREN and the FR_, PLT_ and ETR_ contact,
+#                                     service, phone and fax (FR_EMAIL too)
+#       email addresses and user ids  EMAIL, the Bo/Boc/Boo mail addresses, FXALL_ID, FXALL_UT
+affilie_code,description,NULL_OUT,NONE,BASE,[only-if: attribut in (LIB_LONG, SIRET, N_SIRET, SIREN, TVA, TVAINTRA, RCS, CAPITAL, NNE, N_EMETTEUR, NUM_VIRT, ID_CLIENT, ID_ENTITE, SOCIETE, RCT_NUM, Xml_Cnpj, ADR_COU1, ADR_COU2, ADR_COU3, ADR_COU4, ADR_COU5, CONTA_NOM, CONTA_PREN, FR_CONT, FR_SERV, FR_TEL, FR_FAX, FR_EMAIL, PLT_CONT, PLT_SERV, PLT_TEL, PLT_FAX, ETR_CONT, ETR_SERV, ETR_TEL, ETR_FAX, EMAIL, BoMailAdr1, BoMailAdr2, BocMailAd1, BocMailAd2, BooMailAd1, BooMailAd2, FXALL_ID, FXALL_UT)] Value of an attribute that identifies a person or a company
+ventiler_critere,critere,NULL_OUT,NONE,BASE,[only-if: code in (W_LOGO)] Logo file name of the breakdown W_LOGO - it names the client
 
 # ############################################################################
 # ############################################################################

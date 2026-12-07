@@ -9,7 +9,7 @@
 --   @start.sql <mode> <ent> <ptf> <cpty> <uncl> <acct>
 --              <ent_desc> <ptf_desc> <cpty_desc> <uncl_desc> <acct_desc>
 --              <ent_attr> <ptf_attr> <cpty_attr> <uncl_attr> <acct_attr>
---              <parallel> <fail_on_missing> <approve_structure_only>
+--              <parallel> <fail_on_missing> <approve_structure_only> <mask_master> <mask_transactions>
 --
 -- mode is EXECUTE or DRYRUN; every switch y or n.
 --
@@ -46,7 +46,9 @@ BEGIN
       p_bank_account_attr      => '&16',
       p_parallel_degree        => '&17',
       p_fail_on_missing        => '&18',
-      p_approve_structure_only => '&19');
+      p_approve_structure_only => '&19',
+      p_mask_master_details    => '&20',
+      p_mask_tx_details        => '&21');
    op.anon_engine.start_run;
    DBMS_OUTPUT.PUT_LINE('ANON_RUN|' || op.anon_engine.current_run_id || '|' || op.anon_engine.tool_version);
    DBMS_OUTPUT.PUT_LINE('ANON_RESULT|OK');

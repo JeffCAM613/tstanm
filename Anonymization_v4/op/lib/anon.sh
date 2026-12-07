@@ -90,11 +90,20 @@ RESET=$'\e[0m'
 # sqlplus and its sessions, ended on every way out (stop_children). A session
 # is a number: S_NAME, S_PID, S_IN (the descriptor its input is written to),
 # S_OUT (the descriptor its output is read from), S_DIR, S_PART (a line not
-# complete yet), S_ENDED, S_OK and S_ERROR (its CONNECT).
+# complete yet), S_ENDED, S_OK and S_ERROR (its CONNECT), S_AWAIT (the marker
+# of a command that timed out, whose answer is still to come), S_AWAIT_TEXT
+# (what was read of it, a line each) and S_AWAIT_SINCE (when the first one
+# timed out).
 SQLPLUS=''
-S_NAME=(); S_PID=(); S_IN=(); S_OUT=(); S_DIR=(); S_PART=(); S_ENDED=(); S_OK=(); S_ERROR=()
+S_NAME=(); S_PID=(); S_IN=(); S_OUT=(); S_DIR=(); S_PART=(); S_ENDED=(); S_OK=(); S_ERROR=(); S_AWAIT=(); S_AWAIT_TEXT=(); S_AWAIT_SINCE=()
 READY_MARKER=ANON_SESSION_READY
 CONNECT_TIMEOUT_S=120
+# A monitor that does not answer a progress query within POLL_TIMEOUT_S
+# seconds is waited for; after LIVE_GIVE_UP_S seconds of silence the live view
+# is given up.
+POLL_TIMEOUT_S=60
+LIVE_GIVE_UP_S=600
+RUN_PAUSE_NOTED=0
 MARKER_SEQ=0
 # Errors printed by a CONNECT that succeeded: a password about to expire.
 CONNECT_WARNINGS='ORA-28002|ORA-28011'
@@ -232,8 +241,8 @@ OP Anonymization
   Replaces the client data of the OP schema, on a restored copy of the
   database, with safe values: the codes of entities, portfolios,
   counterparties and bank accounts get a generated replacement (E_, P_, T_,
-  X_, CB_) everywhere they are used, labels and attributes are masked with
-  it, and free text is emptied. What is covered is listed in
+  X_, CB_) everywhere they are used, labels and attributes are anonymized
+  with it, and free text is emptied. What is covered is listed in
   config/inventory_op.csv; what is switched on, in config/anonymization.ini.
 
 Usage
@@ -477,10 +486,10 @@ read_answer() {   # PROMPT [DEFAULT] [PATTERN] [HINT]
 }
 
 # y or n (ANSWER).
-read_yes_no_answer() {   # PROMPT [DEFAULT]
+read_yes_no_answer() {   # PROMPT [DEFAULT [DISPLAY]]
     local prompt=$1 default=${2:-y} answer value
     while :; do
-        read_prompt "$prompt [$default]" || stop_at_question "$prompt"
+        read_prompt "$prompt [${3:-$default}]" || stop_at_question "$prompt"
         trim answer "$ANSWER"
         [ -z "$answer" ] && answer=$default
         to_yes_no value "$answer"
@@ -686,6 +695,7 @@ session_start() {   # NAME
     exec {fdin}<> "$dir/in"
     exec {fdout}< "$dir/out"
     S_NAME[i]=$1; S_IN[i]=$fdin; S_OUT[i]=$fdout; S_DIR[i]=$dir; S_PART[i]=''; S_ENDED[i]=0; S_OK[i]=0; S_ERROR[i]=''
+    S_AWAIT[i]=''; S_AWAIT_TEXT[i]=''; S_AWAIT_SINCE[i]=0
     SESSION=$i
 }
 
@@ -835,9 +845,13 @@ script_line() {   # VAR PATH ARGUMENTS...
 # monitor's own commands) a Ctrl+C is left for the wait that called it. A
 # session that ends before the marker (its connection lost, sqlplus ended)
 # sets S_ENDED. $2: seconds to wait at most, 0 as long as the command takes;
-# 2 is returned when they run out, OUT_ERROR saying so.
+# 2 is returned when they run out, OUT_ERROR saying so. A command that timed
+# out is not lost: the session keeps its marker in S_AWAIT and the lines read
+# so far in S_AWAIT_TEXT, and the rest of its answer is taken up later
+# (receive_late_answer). A command sent meanwhile drops that answer, up to its
+# marker, and reads its own.
 session_command() {   # SESSION TIMEOUT ON_WAIT COMMANDS...
-    local i=$1 timeout=$2 on_wait=$3 marker next deadline=0 at_end='' waiting
+    local i=$1 timeout=$2 on_wait=$3 marker next deadline=0 at_end='' waiting l
     local -a _sc_lines=()
     shift 3
     OUT=()
@@ -855,7 +869,7 @@ session_command() {   # SESSION TIMEOUT ON_WAIT COMMANDS...
         waiting=0
         if session_read "$i" $at_end; then
             [ "$LINE" = "$marker" ] && break
-            _sc_lines+=("$LINE")
+            if [ -z "${S_AWAIT[i]}" ]; then _sc_lines+=("$LINE"); elif [ "$LINE" = "${S_AWAIT[i]}" ]; then S_AWAIT[i]=''; fi
         elif [ -n "$at_end" ]; then
             S_ENDED[i]=1
             break
@@ -875,12 +889,49 @@ session_command() {   # SESSION TIMEOUT ON_WAIT COMMANDS...
         if (( deadline > 0 && NOW >= deadline )); then
             OUT=("${_sc_lines[@]}")
             OUT_ERROR="The ${S_NAME[i]} session did not answer within $timeout s."
+            S_AWAIT[i]=$marker
+            (( S_AWAIT_SINCE[i] )) || S_AWAIT_SINCE[i]=$NOW
+            S_AWAIT_TEXT[i]=''
+            for l in "${_sc_lines[@]}"; do S_AWAIT_TEXT[i]+=$l$'\n'; done
             return 2
         fi
         (( waiting )) && pause 0.25
     done
+    S_AWAIT[i]=''; S_AWAIT_SINCE[i]=0; S_AWAIT_TEXT[i]=''
     OUT=("${_sc_lines[@]}")
     return 0
+}
+
+# The rest of the answer to a command that timed out: reads what the session
+# prints, for a second at most, and keeps it with the lines read before. 0 when
+# the answer is through - OUT then holds all of it - or the session ended; 1
+# while the database is still busy with it.
+receive_late_answer() {   # SESSION
+    local _i=$1 _until _at_end=''
+    now
+    _until=$((NOW + 1))
+    while :; do
+        if session_read "$_i" $_at_end; then
+            if [ "$LINE" = "${S_AWAIT[_i]}" ]; then
+                OUT=()
+                [ -n "${S_AWAIT_TEXT[_i]}" ] && mapfile -t OUT <<< "${S_AWAIT_TEXT[_i]%$'\n'}"
+                S_AWAIT[_i]=''; S_AWAIT_SINCE[_i]=0; S_AWAIT_TEXT[_i]=''
+                return 0
+            fi
+            S_AWAIT_TEXT[_i]+=$LINE$'\n'
+            now
+            (( NOW >= _until )) && return 1
+            continue
+        fi
+        if [ -n "$_at_end" ]; then
+            S_ENDED[_i]=1
+            OUT=()
+            return 0
+        fi
+        if ! session_alive "$_i"; then _at_end=end; continue; fi
+        pause 0.25
+        return 1
+    done
 }
 
 # One script in a session of its own: connect, run, EXIT. Sets SCRIPT_EXIT
@@ -1104,10 +1155,13 @@ request_stop() {
 }
 
 # One look at the run (poll.sql in the monitor session): the steps logged
-# since the last look, where the run is now. A monitor that does not answer is
-# given up: the live view stops, the run goes on.
+# since the last look, where the run is now. A monitor that does not answer
+# within POLL_TIMEOUT_S is not given up at once - a database busy with the run
+# can be slow to answer: the live view pauses and goes on when the answer
+# comes (receive_late_answer), and is given up after LIVE_GIVE_UP_S seconds of
+# silence. The run goes on either way.
 update_live_view() {   # [RUN|VERIFY]
-    local mode=${1:-RUN} cmd
+    local mode=${1:-RUN} cmd clock
     if (( MONITOR < 0 || ! RUN_LIVE )); then
         show_flow_status none
         return
@@ -1116,11 +1170,37 @@ update_live_view() {   # [RUN|VERIFY]
     # poll.sql returns 500 rows of the log at most: read on until it is
     # caught up.
     POLL_STEPS=500
+    if [ -n "${S_AWAIT[MONITOR]}" ]; then
+        # A poll the database has not answered yet: not asked again until it
+        # has. Its answer is read when it comes, like any other.
+        if ! receive_late_answer "$MONITOR"; then
+            now
+            if (( NOW - S_AWAIT_SINCE[MONITOR] >= LIVE_GIVE_UP_S )); then
+                RUN_LIVE=0
+                fmt_clock clock $((NOW - S_AWAIT_SINCE[MONITOR]))
+                write_out " The live view stops: the database has not answered for $clock. The run goes on." Yellow
+                write_out " To look at the run from another window: sqlplus op@$RUN_TNS @op/sql/run/status.sql $RUN_ID" Yellow
+            fi
+            show_flow_status none
+            return
+        fi
+        if (( S_ENDED[MONITOR] )); then
+            RUN_LIVE=0
+            write_out ' The live view stops: its session ended. The run goes on.' Yellow
+            return
+        fi
+        read_poll_lines "${OUT[@]}"
+    fi
     while (( POLL_STEPS >= 500 )); do
         script_line cmd "$RUN_SQL_DIR/poll.sql" "$RUN_ID" "$LAST_STEP" "$mode"
-        if ! session_command "$MONITOR" 60 '' "$cmd"; then
-            RUN_LIVE=0
-            write_out " The live view stops: $OUT_ERROR The run goes on." Yellow
+        if ! session_command "$MONITOR" "$POLL_TIMEOUT_S" '' "$cmd"; then
+            if (( ! RUN_PAUSE_NOTED )); then
+                RUN_PAUSE_NOTED=1
+                write_out " The live view pauses: the database did not answer within $POLL_TIMEOUT_S s (it is busy). The run goes on, and the live view with it once the database answers." Yellow
+                write_out " To look at the run from another window: sqlplus op@$RUN_TNS @op/sql/run/status.sql $RUN_ID" Yellow
+            fi
+            P_HAS_PROGRESS=0
+            show_flow_status none
             return
         fi
         if (( S_ENDED[MONITOR] )); then
@@ -1190,7 +1270,7 @@ write_manifest() {   # STATUS VERDICT EXIT_CODE
     printf -v stamp '%(%Y-%m-%d %H:%M:%S)T' -1
     (( STOP_ASKED )) && stop=Y
     m+=("run=$label" "mode=$RUN_MODE" "written_at=$stamp" "tool_version=$RUN_VERSION" "database=$RUN_DATABASE" "connect=$RUN_TNS")
-    for key in "${SWITCH_KEYS[@]}" APPROVE_STRUCTURE_ONLY_ACCOUNTS PARALLEL_DEGREE FAIL_ON_MISSING_OBJECT CUSTOM_INVENTORY; do
+    for key in "${SWITCH_KEYS[@]}" MASK_BANK_ACCOUNT_DETAILS MASK_TRANSACTION_BANK_DETAILS APPROVE_STRUCTURE_ONLY_ACCOUNTS PARALLEL_DEGREE FAIL_ON_MISSING_OBJECT CUSTOM_INVENTORY; do
         m+=("${key,,}=${SET[$key]}")
     done
     m+=("inventory_items=$INV_ITEMS" "inventory_shipped=$INV_SHIPPED" "inventory_site=$INV_SITE" "inventory_here=$INV_HERE")
@@ -1287,11 +1367,35 @@ get_settings() {
             write_out "   $name, $what - the columns it covers:"
             (( ${#SWITCH_COLUMNS[@]} == 0 )) && write_out '       none in the inventory: nothing would change' DarkGray
             for c in "${SWITCH_COLUMNS[@]}"; do write_out "       $c" DarkGray; done
-            read_yes_no_answer "Mask ${name,,} $what"
+            read_yes_no_answer "Anonymize ${name,,} $what"
         else
             read_yes_no_answer "Rename ${name,,} codes"
         fi
         SET[$key]=$ANSWER
+    done
+
+    if (( interactive )); then
+        write_ask 'Bank statement identifiers'
+        write_out '   WARNING: Original BBAN, RIB, IBAN and SWIFT tag 25 values may be needed to troubleshoot bank statements.' Yellow
+        write_out '   N keeps sensitive originals for that group. Y anonymizes them in this copy. Press Enter for Y.' Yellow
+        write_out '   Account master: BBAN, RIB and IBAN check digits of the accounts, and SWIFT tag 25.' Yellow
+        write_out '   Transactions: counterparty IBAN/RIB of payments and imports, and the account numbers of bank statements and payment files.' Yellow
+    fi
+    for key in MASK_BANK_ACCOUNT_DETAILS MASK_TRANSACTION_BANK_DETAILS; do
+        if (( interactive )); then
+            if [[ $key == MASK_BANK_ACCOUNT_DETAILS ]]; then
+                read_yes_no_answer 'Replace account-master BBAN/RIB and check digits and clear SWIFT tag 25?' y Y/n
+            else
+                read_yes_no_answer 'Clear counterparty IBAN/RIB in transactions, and account numbers in bank statements and payment files?' y Y/n
+            fi
+            SET[$key]=$ANSWER
+        else
+            test_given "$key" || exit_tool $EXIT_ERROR "--auto requires an explicit $key=y or n in config/anonymization.ini."
+            to_yes_no value "${SET[$key]}"
+            [ -n "$value" ] || exit_tool $EXIT_ERROR "$key must be y or n."
+            SET[$key]=$value
+        fi
+        if [[ ${SET[$key]} == n ]]; then write_out "   $key=n: retained for troubleshooting; sensitive values remain." Yellow; fi
     done
 
     # Settings with a default, never asked.
@@ -1478,19 +1582,27 @@ invoke_run() {
     (( STOP_ASKED )) && exit_tool $EXIT_STOPPED 'Stopped before the run began. Nothing in OP was changed.'
 
     # The inventory: the CSVs as INSERT statements on the worker's input, in
-    # parts, then validated.
+    # parts, then validated. One round trip per statement: on a slow link the
+    # load takes minutes, so the screen says what is going on, and how far.
+    now
+    STEP_STARTED=$NOW
     clear_inventory
     read_inventory_csv "$CONFIG_DIR/inventory_op.csv" BASE
     custom_inventory_path custom
     [ -f "$custom" ] && read_inventory_csv "$custom" CUSTOM
     new_inventory_sql
-    for (( i = 0; i < ${#INV_SQL[@]}; i += 100 )); do
-        session_command "$WORKER" 0 '' 'WHENEVER SQLERROR CONTINUE' "${INV_SQL[@]:i:100}"
+    LOAD_TOTAL=0; LOADED=0
+    for line in "${INV_SQL[@]}"; do [[ $line == 'INSERT '* ]] && LOAD_TOTAL=$((LOAD_TOTAL + 1)); done
+    status_load
+    for (( i = 0; i < ${#INV_SQL[@]}; i += 25 )); do
+        session_command "$WORKER" 0 status_load 'WHENEVER SQLERROR CONTINUE' "${INV_SQL[@]:i:25}"
         for line in "${OUT[@]}"; do [[ $line =~ $RE_ORACLE_CODE ]] && load_errors+=("$line"); done
+        for line in "${INV_SQL[@]:i:25}"; do [[ $line == 'INSERT '* ]] && LOADED=$((LOADED + 1)); done
+        (( STOP_ASKED )) && exit_tool $EXIT_STOPPED 'Stopped before the run began. Nothing in OP was changed.'
     done
     script_line cmd "$SQL_DIR/21_validate_inventory.sql"
     script_line cmd2 "$RUN_SQL_DIR/inventory.sql"
-    session_command "$WORKER" 0 '' "$cmd" "$cmd2"
+    session_command "$WORKER" 0 status_check "$cmd" "$cmd2"
     report_add "${OUT[@]}"
     show_lines detail "${OUT[@]}"
     inv=''
@@ -1550,6 +1662,7 @@ invoke_run() {
     local -a start_args=("$RUN_MODE")
     for key in "${SWITCH_KEYS[@]}"; do start_args+=("${SET[$key]}"); done
     start_args+=("${SET[PARALLEL_DEGREE]}" "${SET[FAIL_ON_MISSING_OBJECT]}" "${SET[APPROVE_STRUCTURE_ONLY_ACCOUNTS]}")
+    start_args+=("${SET[MASK_BANK_ACCOUNT_DETAILS]}" "${SET[MASK_TRANSACTION_BANK_DETAILS]}")
     script_line cmd "$RUN_SQL_DIR/start.sql" "${start_args[@]}"
     invoke_worker "$cmd"
     script_result "${OUT[@]}"
@@ -1623,6 +1736,8 @@ invoke_run() {
 # installed.
 status_metadata() { local c; now; fmt_clock c $((NOW - STEP_STARTED)); show_status "   Metadata           ANON_META $c"; }
 status_engine() { local c; now; fmt_clock c $((NOW - STEP_STARTED)); show_status "   Engine             installing $c"; }
+status_load() { local c a b; now; fmt_clock c $((NOW - STEP_STARTED)); fmt_count a "$LOADED"; fmt_count b "$LOAD_TOTAL"; show_status_text "   Inventory          loading $a of $b items $c"; }
+status_check() { local c; now; fmt_clock c $((NOW - STEP_STARTED)); show_status_text "   Inventory          checking that each item can be used $c"; }
 
 # The steps of the run after it was opened: checks and plan, then the count
 # of a dry run, or the confirmation, the translations and the work of a run.

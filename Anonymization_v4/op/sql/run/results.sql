@@ -180,7 +180,7 @@ SELECT 'ANON_R_STEP|' || step_id || '|' || phase || '|' || status || '|' || rows
        || '|' || CASE WHEN status IN ('ERROR', 'REVIEW') THEN REPLACE(REPLACE(message, CHR(10), ' '), '|', '/') END
   FROM anon_meta.anon_step_log
  WHERE run_id = &run_id
-   AND phase IN ('MAPPING', 'NULL_OUT', 'CODE', 'DESCRIPTION', 'SELF_CODE', 'TRIGGERS')
+   AND phase IN ('MAPPING', 'NULL_OUT', 'DERIVE', 'CODE', 'DESCRIPTION', 'SELF_CODE', 'TRIGGERS')
  ORDER BY step_id;
 
 SELECT 'ANON_R_ESTIMATE|' || op.anon_engine.estimate(run_id)
