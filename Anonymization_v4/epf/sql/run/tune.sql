@@ -24,6 +24,18 @@
 -- earlier run's, when it did not put them back - and OFF puts them back,
 -- unless a run still works. run/recover.sql calls OFF too.
 --
+-- Index (ON, for the run only): the hash of a bulk payment, refreshed by the
+-- parts that change payments (account numbers, codes), comes from the
+-- application's payment_utils.GetBulkPaymentHash, which reads the payments
+-- of the bulk by PAYMENT.BULK_PAYMENT_ID. With no index on that column, each
+-- bulk is a full read of PAYMENT: hours on a large one (a clone with 2
+-- million payments, about 0.4 s a bulk). When PAYMENT has no usable index
+-- that begins with BULK_PAYMENT_ID, ON builds oppayments.epf_anon_payment_bulk
+-- where the indexes of PAYMENT are, recorded in anon_meta.epf_tune first;
+-- OFF drops it, unless a run still works. An index that was there before is
+-- left alone. The wrapper does not start the work when the index could not
+-- be built.
+--
 -- Prints
 --   ANON_TUNE|REDO|KEPT|<why>
 --   ANON_TUNE|REDO|DONE|<groups added>|<groups dropped>|<groups now>|<MB>
@@ -33,6 +45,13 @@
 --   ANON_TUNE|UNDO|RESTORED|<undo_retention>|<guarantee>
 --   ANON_TUNE|UNDO|NONE                       nothing to put back
 --   ANON_TUNE|UNDO|FAILED|<why>
+--   ANON_TUNE|INDEX|BUILT|<index>|<tablespace>|<seconds>|<MB>
+--   ANON_TUNE|INDEX|REUSED|<index>            built by an earlier run, not dropped yet
+--   ANON_TUNE|INDEX|THERE|<index>             PAYMENT has one: nothing built
+--   ANON_TUNE|INDEX|FAILED|<why>
+--   ANON_TUNE|INDEX|DROPPED|<index>
+--   ANON_TUNE|INDEX|KEPT|<why>                (OFF) not dropped
+--   ANON_TUNE|INDEX|NONE                      (OFF) nothing to drop
 --   ANON_RESULT|OK
 -- ============================================================================
 
@@ -53,6 +72,8 @@ DECLARE
    v_what    VARCHAR2(10) := UPPER(TRIM('&1'));
    v_run     NUMBER := TO_NUMBER(TRIM('&2'));
    v_mb      NUMBER := CASE WHEN REGEXP_LIKE(TRIM('&3'), '^[0-9]{2,6}$') THEN TO_NUMBER(TRIM('&3')) ELSE 1024 END;
+   c_owner   CONSTANT VARCHAR2(30) := 'OPPAYMENTS';
+   c_index   CONSTANT VARCHAR2(30) := 'EPF_ANON_PAYMENT_BULK';
 
    PROCEDURE put(p_line IN VARCHAR2) IS
    BEGIN
@@ -270,6 +291,123 @@ DECLARE
       COMMIT;
       put('ANON_TUNE|UNDO|RESTORED|' || v_ret || '|' || v_guar);
    END undo_off;
+
+   -- --------------------------------------------------------------- index --
+   -- A run of this database that still works: its own session names it in
+   -- its module.
+   FUNCTION run_alive RETURN BOOLEAN IS
+      v_alive NUMBER;
+   BEGIN
+      SELECT COUNT(*) INTO v_alive
+        FROM anon_meta.epf_run r
+       WHERE r.status = 'RUNNING'
+         AND EXISTS (SELECT 1 FROM v$session s WHERE s.module = 'EPF E-' || LPAD(r.run_id, 6, '0'));
+      RETURN v_alive > 0;
+   END run_alive;
+
+   PROCEDURE index_on IS
+      v_there VARCHAR2(261);
+      v_ours  NUMBER;
+      v_tbs   VARCHAR2(128);
+      v_start PLS_INTEGER;
+      v_size  NUMBER;
+   BEGIN
+      SELECT COUNT(*) INTO v_ours FROM anon_meta.epf_tune WHERE name = 'BULK_INDEX';
+      SELECT MAX(LOWER(i.owner || '.' || i.index_name))
+        INTO v_there
+        FROM dba_ind_columns c
+        JOIN dba_indexes i ON i.owner = c.index_owner AND i.index_name = c.index_name
+       WHERE c.table_owner = 'OPPAYMENTS' AND c.table_name = 'PAYMENT'
+         AND c.column_name = 'BULK_PAYMENT_ID' AND c.column_position = 1
+         AND i.status IN ('VALID', 'N/A') AND i.visibility = 'VISIBLE';
+      IF v_there IS NOT NULL THEN
+         -- Built by an earlier run that did not drop it: still this tool's, dropped by OFF.
+         IF v_ours > 0 AND v_there = LOWER(c_owner || '.' || c_index) THEN
+            put('ANON_TUNE|INDEX|REUSED|' || v_there);
+         ELSE
+            put('ANON_TUNE|INDEX|THERE|' || v_there);
+         END IF;
+         RETURN;
+      END IF;
+
+      -- Where the indexes of PAYMENT are; else where OPPAYMENTS keeps most of
+      -- its indexes; else its default tablespace (no clause).
+      SELECT MAX(tablespace_name) KEEP (DENSE_RANK FIRST ORDER BY n DESC, tablespace_name)
+        INTO v_tbs
+        FROM (SELECT i.tablespace_name, COUNT(*) AS n
+                FROM dba_indexes i
+                JOIN dba_tablespaces s ON s.tablespace_name = i.tablespace_name
+               WHERE i.table_owner = 'OPPAYMENTS' AND i.table_name = 'PAYMENT' AND i.index_type <> 'LOB'
+                 AND s.contents = 'PERMANENT' AND s.status = 'ONLINE'
+               GROUP BY i.tablespace_name);
+      IF v_tbs IS NULL THEN
+         SELECT MAX(tablespace_name) KEEP (DENSE_RANK FIRST ORDER BY n DESC, tablespace_name)
+           INTO v_tbs
+           FROM (SELECT i.tablespace_name, COUNT(*) AS n
+                   FROM dba_indexes i
+                   JOIN dba_tablespaces s ON s.tablespace_name = i.tablespace_name
+                  WHERE i.owner = 'OPPAYMENTS' AND i.index_type <> 'LOB'
+                    AND s.contents = 'PERMANENT' AND s.status = 'ONLINE'
+                  GROUP BY i.tablespace_name);
+      END IF;
+
+      -- Recorded before it is built: a session lost during the build leaves
+      -- no index the tool does not know of.
+      DELETE FROM anon_meta.epf_tune WHERE name = 'BULK_INDEX';
+      INSERT INTO anon_meta.epf_tune (name, value, run_id) VALUES ('BULK_INDEX', c_owner || '.' || c_index, v_run);
+      COMMIT;
+      v_start := DBMS_UTILITY.GET_TIME;
+      BEGIN
+         -- Serial and not ONLINE (Enterprise Edition only): the checks found no
+         -- other session in OPPAYMENTS; a lock held a moment is waited for.
+         EXECUTE IMMEDIATE 'ALTER SESSION SET ddl_lock_timeout = 60';
+         EXECUTE IMMEDIATE 'CREATE INDEX ' || c_owner || '.' || c_index || ' ON ' || c_owner || '.payment (bulk_payment_id)'
+                        || CASE WHEN v_tbs IS NOT NULL THEN ' TABLESPACE "' || v_tbs || '"' END;
+         EXECUTE IMMEDIATE 'ALTER SESSION SET ddl_lock_timeout = 0';
+      EXCEPTION
+         WHEN OTHERS THEN
+            put('ANON_TUNE|INDEX|FAILED|' || clean(SUBSTR(SQLERRM, 1, 300))
+                || CASE WHEN v_tbs IS NOT NULL THEN ' (tablespace ' || v_tbs || ')' END);
+            EXECUTE IMMEDIATE 'ALTER SESSION SET ddl_lock_timeout = 0';
+            DELETE FROM anon_meta.epf_tune WHERE name = 'BULK_INDEX';
+            COMMIT;
+            RETURN;
+      END;
+      SELECT ROUND(NVL(SUM(bytes), 0) / 1048576) INTO v_size
+        FROM dba_segments
+       WHERE owner = c_owner AND segment_name = c_index;
+      put('ANON_TUNE|INDEX|BUILT|' || LOWER(c_owner || '.' || c_index) || '|' || v_tbs
+          || '|' || ROUND((DBMS_UTILITY.GET_TIME - v_start) / 100) || '|' || v_size);
+   END index_on;
+
+   PROCEDURE index_off IS
+      v_name VARCHAR2(261);
+   BEGIN
+      SELECT MAX(value) INTO v_name FROM anon_meta.epf_tune WHERE name = 'BULK_INDEX';
+      IF v_name IS NULL THEN
+         put('ANON_TUNE|INDEX|NONE');
+         RETURN;
+      END IF;
+      IF run_alive THEN
+         put('ANON_TUNE|INDEX|KEPT|a run still works: it drops it at its end');
+         RETURN;
+      END IF;
+      BEGIN
+         EXECUTE IMMEDIATE 'ALTER SESSION SET ddl_lock_timeout = 60';
+         EXECUTE IMMEDIATE 'DROP INDEX ' || DBMS_ASSERT.QUALIFIED_SQL_NAME(v_name);
+         EXECUTE IMMEDIATE 'ALTER SESSION SET ddl_lock_timeout = 0';
+      EXCEPTION
+         WHEN OTHERS THEN
+            EXECUTE IMMEDIATE 'ALTER SESSION SET ddl_lock_timeout = 0';
+            IF SQLCODE <> -1418 THEN   -- ORA-01418: gone already (a build that never ended)
+               put('ANON_TUNE|INDEX|KEPT|' || clean(SUBSTR(SQLERRM, 1, 300)));
+               RETURN;
+            END IF;
+      END;
+      DELETE FROM anon_meta.epf_tune WHERE name = 'BULK_INDEX';
+      COMMIT;
+      put('ANON_TUNE|INDEX|DROPPED|' || LOWER(v_name));
+   END index_off;
 BEGIN
    IF v_what = 'ON' THEN
       BEGIN
@@ -285,6 +423,13 @@ BEGIN
             ROLLBACK;
             put('ANON_TUNE|UNDO|FAILED|' || clean(SQLERRM));
       END;
+      BEGIN
+         index_on;
+      EXCEPTION
+         WHEN OTHERS THEN
+            ROLLBACK;
+            put('ANON_TUNE|INDEX|FAILED|' || clean(SQLERRM));
+      END;
    ELSE
       BEGIN
          undo_off;
@@ -292,6 +437,13 @@ BEGIN
          WHEN OTHERS THEN
             ROLLBACK;
             put('ANON_TUNE|UNDO|FAILED|' || clean(SQLERRM));
+      END;
+      BEGIN
+         index_off;
+      EXCEPTION
+         WHEN OTHERS THEN
+            ROLLBACK;
+            put('ANON_TUNE|INDEX|KEPT|' || clean(SQLERRM));
       END;
    END IF;
    put('ANON_RESULT|OK');

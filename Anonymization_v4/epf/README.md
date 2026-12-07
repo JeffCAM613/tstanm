@@ -52,9 +52,24 @@ bash epf/run_epf_anonymization.sh --help       # every option
 - **While it works:** it disables the UPDATE triggers of OPPAYMENTS that are enabled, and enables
   the same triggers again at the end. It keeps the undo for 60 s and puts the setting back at
   the end. Where the redo is smaller, it makes it four groups of 1 GB (not in a pluggable
-  database). `--no-tune` leaves the redo and the undo as they are.
+  database).
+- **The index on `payment.bulk_payment_id`:** the parts that change payments (account numbers,
+  codes) refresh the hash of each bulk payment with the application's
+  `payment_utils.GetBulkPaymentHash`, which reads PAYMENT by `bulk_payment_id`. With no index on
+  that column, each bulk is a full read of PAYMENT: on a clone with 2 million payments, about
+  0.4 s a bulk, many hours in all. When PAYMENT has none, the run builds
+  `oppayments.epf_anon_payment_bulk` where the indexes of PAYMENT are, and drops it at the end.
+  An index the copy already has is used and left alone. A run that cannot build it does not
+  start, and changes nothing. `--no-tune` leaves the redo, the undo and the indexes as they are.
 - **Ctrl+C:** asks for a stop. The part under way finishes, the triggers are enabled again, and
-  the run ends with exit code 5.
+  the run ends with exit code 5. A part is one transaction: it cannot be stopped half way, and
+  on a large copy one part can take long.
+- **A long run:** on the database host, start it in `tmux` or `screen`. A closed terminal or a
+  dropped SSH connection does not stop a run: it goes on to its end without its screen, and its
+  folder says how far it got (`console.log`). If its session was lost (killed, or the database
+  restarted), `sqlplus sys@<database> as sysdba @epf/sql/run/recover.sql <run id>` ends it: it
+  enables the triggers it disabled, puts the undo back and drops the index. Then a new run
+  resumes.
 - **At the end:** the verifier runs.
 
 | Exit code | Meaning |

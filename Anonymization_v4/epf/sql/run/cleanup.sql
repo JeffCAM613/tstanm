@@ -5,7 +5,7 @@
 -- on the copy is done; can be run by hand as SYSDBA, in the pluggable database
 -- of OPPAYMENTS when there is one:
 --
---   sqlplus / as sysdba @epf/sql/run/cleanup.sql
+--   sqlplus sys@<database> as sysdba @epf/sql/run/cleanup.sql
 --
 -- Drops the ten packages of the tool from OPPAYMENTS and revokes the
 -- privileges the tool gave OPPAYMENTS: every one it holds on objects of
@@ -16,7 +16,8 @@
 --
 -- It changes nothing while a run works, or while a run left work to
 -- run/recover.sql, which needs the engine: a run still RUNNING, a trigger it
--- disabled still disabled, the undo settings it changed not put back.
+-- disabled still disabled, the undo settings it changed not put back or the
+-- index it built on PAYMENT not dropped (anon_meta.epf_tune).
 --
 -- Prints ANON_CLEANUP|BLOCKED|<WORKING | RUNNING | TRIGGERS | UNDO>|<run id>
 --     or ANON_CLEANUP|DROPPED|<package>              one line per package
@@ -82,7 +83,7 @@ BEGIN
                                  || ' AND t.trigger_name = s.trigger_name'
                                  || ' WHERE s.enabled_at IS NULL AND t.status = ''DISABLED'''
                                  || ' HAVING COUNT(*) > 0'))
-      -- The undo settings of before a run, not put back.
+      -- The undo settings of before a run not put back, or the index of a run not dropped.
       OR blocked('UNDO', run_of('SELECT NVL(MIN(run_id), 0) FROM ' || c_meta || '.epf_tune'
                              || ' HAVING COUNT(*) > 0')) THEN
       RETURN;

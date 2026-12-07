@@ -121,16 +121,20 @@ BEGIN
        'They stay as they are, and the verification asks for a review.',
        'Give each one its rule in config/inventory_epf.csv.');
 
-   -- Large tables: refreshing the bulk hashes reads PAYMENT by BULK_PAYMENT_ID.
-   SELECT COUNT(*) INTO v_n
-     FROM dba_ind_columns
-    WHERE table_owner = 'OPPAYMENTS' AND table_name = 'PAYMENT'
-      AND column_name = 'BULK_PAYMENT_ID' AND column_position = 1;
-   chk(17, 'PAYMENT_BULK_INDEX', 'Index on payment.bulk_payment_id', 'OPTIONAL',
-       CASE WHEN v_n > 0 THEN 'MET' ELSE 'NOT_MET' END, CASE WHEN v_n > 0 THEN 'ok' ELSE 'NOT MET' END,
-       CASE WHEN v_n > 0 THEN 'present' ELSE 'none' END,
-       'The bulk hashes are refreshed by reading every payment of a bulk: slower on a large PAYMENT.',
-       'Optional, for speed only: an index on oppayments.payment(bulk_payment_id) on this copy.');
+   -- The hash of a bulk payment reads PAYMENT by BULK_PAYMENT_ID, once a bulk:
+   -- with no index, a full read of PAYMENT each time. A run builds one while
+   -- it works (run/tune.sql) when there is none.
+   SELECT MAX(LOWER(i.owner || '.' || i.index_name))
+     INTO v_list
+     FROM dba_ind_columns c
+     JOIN dba_indexes i ON i.owner = c.index_owner AND i.index_name = c.index_name
+    WHERE c.table_owner = 'OPPAYMENTS' AND c.table_name = 'PAYMENT'
+      AND c.column_name = 'BULK_PAYMENT_ID' AND c.column_position = 1
+      AND i.status IN ('VALID', 'N/A') AND i.visibility = 'VISIBLE';
+   chk(17, 'PAYMENT_BULK_INDEX', 'Index on payment.bulk_payment_id', 'INFO', 'MET',
+       CASE WHEN v_list IS NOT NULL THEN 'present' ELSE 'none' END,
+       CASE WHEN v_list IS NOT NULL THEN v_list || ': the hash of a bulk reads its payments through it'
+            ELSE 'a run builds one while it works and drops it at its end (not with --no-tune)' END);
 
    -- The redo of the run is archived in ARCHIVELOG mode.
    SELECT COUNT(*) INTO v_n FROM v$database WHERE log_mode = 'ARCHIVELOG';

@@ -278,7 +278,8 @@ Options
                (ORACLE_SID of config/anonymization_epf.ini)
   --bank y|n   y anonymizes the bank details of the payments, n keeps them
                for troubleshooting (MASK_TRANSACTION_BANK_DETAILS)
-  --no-tune    the redo and the undo of the database are left as they are
+  --no-tune    the redo, the undo and the indexes of the database are left
+               as they are
   --verbose    every line of the engine on the screen, as it comes
   --no-open    report.html is not opened in the browser at the end
   --no-color   no colours on the screen
@@ -296,7 +297,11 @@ The database, made ready for the work
   Once YES is typed, a run makes the redo four groups of 1 GB where it is
   smaller (they stay), and keeps the undo for 60 s while it works (put back
   at its end). The redo of a pluggable database is the container's: kept.
-  --no-tune leaves both as they are.
+  When PAYMENT has no index on bulk_payment_id, it builds one for its work
+  (dropped at its end): the hash of a bulk payment reads PAYMENT by that
+  column, and with no index each bulk is a full read of PAYMENT, hours on a
+  large one. A run that cannot build it does not start. --no-tune leaves
+  all three as they are.
 
 Every run, dry runs included, leaves a folder in epf/logs:
   report.html    the result, the figures, the checks; opened at the end
@@ -1583,7 +1588,7 @@ invoke_cleanup() {
             WORKING)  text="A run is working on this database: clean up after its end." ;;
             RUNNING)  text="Run $run lost its session and was not ended: as SYS, $text, then clean up." ;;
             TRIGGERS) text="Triggers of OPPAYMENTS that run $run disabled are still disabled: as SYS, $text, then clean up." ;;
-            *)        text="The undo settings run $run changed are not put back: as SYS, $text, then clean up." ;;
+            *)        text="The undo settings or the index run $run changed are not put back: as SYS, $text, then clean up." ;;
         esac
         exit_tool $EXIT_ERROR "$text Nothing was changed."
     fi
@@ -1908,7 +1913,7 @@ invoke_run_steps() {
     if (( RUN_DRY )); then
         start_flow 'CHECK|Checking and planning (read-only)|0' 'COUNT|Counting what a run would change|1'
     elif (( RUN_TUNE_ON )); then
-        start_flow 'CHECK|Checking and planning (read-only)|0' 'TUNE|Making the database ready (redo, undo)|0' \
+        start_flow 'CHECK|Checking and planning (read-only)|0' 'TUNE|Making the database ready (redo, undo, index)|0' \
                    'APPLY|Anonymizing|1' 'VERIFY|Verifying (read-only)|0'
     else
         start_flow 'CHECK|Checking and planning (read-only)|0' 'APPLY|Anonymizing|1' 'VERIFY|Verifying (read-only)|0'
@@ -1974,9 +1979,11 @@ invoke_run_steps() {
         write_out ''
     fi
 
-    # 2. The database made ready for the work: the redo, which stays, and the
-    # undo, put back at its end. Never a reason to stop: what cannot be done
-    # is said, and the run goes on with the database as it is.
+    # 2. The database made ready for the work: the redo, which stays, the
+    # undo, put back at its end, and the index the bulk hashes read PAYMENT
+    # through, dropped at its end. What cannot be done is said, and the run
+    # goes on with the database as it is - but not without that index: with
+    # none, each bulk is a full read of PAYMENT, hours on a large one.
     if (( RUN_TUNE_ON )); then
         start_flow_step TUNE
         if (( PLAN_TODO == 0 )); then
@@ -1996,7 +2003,13 @@ invoke_run_steps() {
             fi
             complete_flow_step "$TUNE_STATE"
         fi
-        if (( STOP_ASKED )); then untune_database; stop_run; return; fi
+        if [ -n "$INDEX_ERROR" ]; then
+            write_flow_error "The index on payment(bulk_payment_id) could not be built: $INDEX_ERROR. Without it the hash of each bulk payment reads all of PAYMENT, which takes hours on a large one, so the run does not start: nothing was changed. Make room in that tablespace, or build an index on oppayments.payment(bulk_payment_id) yourself, then run again."
+            noindex_run
+            untune_database
+            return
+        fi
+        if (( STOP_ASKED )); then stop_run; untune_database; return; fi
     fi
 
     # 3. The work.
@@ -2024,17 +2037,31 @@ invoke_run_steps() {
 }
 
 # The lines of tune.sql ON, as notes under its step: TUNED once the undo is
-# set for the work; TUNE_STATE the word the step ends with - done, or partly
-# when a part of it could not be made.
+# set or the index built for the work; TUNE_STATE the word the step ends
+# with - done, partly when a part of it could not be made, FAILED when the
+# index could not be built (INDEX_ERROR: why).
 read_tune_lines() {   # LINES...
     local line mb
     local -a f
     TUNE_STATE='done'
+    INDEX_ERROR=''
     script_result "$@"
     for line in "$@"; do
         [[ $line == 'ANON_TUNE|'* ]] || continue
         split_fields f "$line" 0
         case ${f[1]}/${f[2]} in
+            INDEX/BUILT)
+                TUNED=1
+                if [[ ${f[6]:-0} =~ ^[1-9][0-9]*$ ]]; then fmt_count mb "${f[6]}"; mb+=" MB"; else mb="under 1 MB"; fi
+                write_flow_note "index: ${f[3]} built on payment(bulk_payment_id) in ${f[4]:-the default tablespace} ($mb, ${f[5]:-0} s); dropped at the end" ;;
+            INDEX/REUSED)
+                TUNED=1
+                write_flow_note "index: ${f[3]}, built by an earlier run, on payment(bulk_payment_id); dropped at the end" ;;
+            INDEX/THERE)
+                write_flow_note "index: payment(bulk_payment_id) has one already (${f[3]})" ;;
+            INDEX/FAILED)
+                INDEX_ERROR=${f[3]:-the reason is not known}
+                write_flow_note "index: not built ($INDEX_ERROR)" Red ;;
             REDO/DONE)
                 to_int mb "${f[6]:-0}"
                 fmt_count mb "$mb"
@@ -2054,27 +2081,33 @@ read_tune_lines() {   # LINES...
                 write_flow_note "undo: not changed (${f[3]}); the run goes on" Yellow ;;
         esac
     done
-    if [ "$RESULT_STATUS" != OK ]; then
+    if [ -z "$INDEX_ERROR" ] && [[ " $* " != *' ANON_TUNE|INDEX|'* ]]; then
+        # No word on the index: tune.sql did not get that far.
+        INDEX_ERROR="run/tune.sql ended before it: ${RESULT_MESSAGE:-no message}"
+        write_flow_note "index: not built ($INDEX_ERROR)" Red
+    elif [ "$RESULT_STATUS" != OK ]; then
         TUNE_STATE=partly
         write_flow_note "The database could not be made ready ($RESULT_MESSAGE): the run goes on with it as it is." Yellow
     fi
+    [ -n "$INDEX_ERROR" ] && TUNE_STATE=FAILED
+    return 0
 }
 
-# The undo put back as it was before the run (tune.sql OFF) once the work has
-# ended, whatever its result: in the worker session, or the monitor's when the
-# worker is gone. Said under the work.
+# The undo put back as it was before the run and the index of the run dropped
+# (tune.sql OFF) once the work has ended, whatever its result: in the worker
+# session, or the monitor's when the worker is gone. Said under the work.
 untune_database() {
     local cmd line s=$WORKER byhand="epf/sql/run/tune.sql OFF $RUN_ID 1024"
     (( TUNED )) || return 0
     TUNED=0
     if (( s < 0 )) || (( S_ENDED[s] )); then s=$MONITOR; fi
     if (( s < 0 )) || (( S_ENDED[s] )); then
-        write_out "         undo: not put back, no session is left; run $byhand as SYS" Yellow
+        write_out "         undo and index: not put back, no session is left; run $byhand as SYS" Yellow
         return
     fi
     script_line cmd "$RUN_SQL_DIR/tune.sql" OFF "$RUN_ID" 1024
     if ! session_command "$s" 300 '' "$cmd"; then
-        write_out "         undo: not put back ($OUT_ERROR); run $byhand as SYS" Yellow
+        write_out "         undo and index: not put back ($OUT_ERROR); run $byhand as SYS" Yellow
         return
     fi
     report_add "${OUT[@]}"
@@ -2083,6 +2116,10 @@ untune_database() {
             write_out "         undo: retention back to ${BASH_REMATCH[1]} s"
         elif [[ $line =~ ^ANON_TUNE[|]UNDO[|](KEPT|FAILED)[|](.*)$ ]]; then
             write_out "         undo: not put back (${BASH_REMATCH[2]}); run $byhand as SYS once no run works" Yellow
+        elif [[ $line =~ ^ANON_TUNE[|]INDEX[|]DROPPED[|]([^|]*) ]]; then
+            write_out "         index: ${BASH_REMATCH[1]} dropped"
+        elif [[ $line =~ ^ANON_TUNE[|]INDEX[|]KEPT[|](.*)$ ]]; then
+            write_out "         index: not dropped (${BASH_REMATCH[1]}); run $byhand as SYS once no run works" Yellow
         fi
     done
 }
@@ -2094,6 +2131,15 @@ stop_run() {
     script_line cmd "$RUN_SQL_DIR/finish.sql" STOPPED
     invoke_worker "$cmd"
     RUN_STATUS=STOPPED
+}
+
+# The index the bulk hashes need could not be built (tune.sql ON): the run
+# ends FAILED before its work, nothing in OPPAYMENTS changed.
+noindex_run() {
+    local cmd
+    script_line cmd "$RUN_SQL_DIR/finish.sql" NOINDEX
+    invoke_worker "$cmd"
+    RUN_STATUS=FAILED
 }
 
 # The worker session was lost while the run was RUNNING (run/recover.sql in
@@ -2109,10 +2155,10 @@ repair_run() {   # STATUS
     else
         RUN_ERRORS+=('The worker session was lost: its sqlplus ended.')
     fi
-    # recover.sql puts the undo back itself.
+    # recover.sql puts the undo back and drops the index itself.
     TUNED=0
     if (( MONITOR < 0 || RUN_ID == 0 )) || (( S_ENDED[MONITOR] )); then
-        write_out " The run could not be checked. Once it has ended, run $byhand as SYS: it enables the triggers of OPPAYMENTS again if needed, and puts the undo back." Red
+        write_out " The run could not be checked. Once it has ended, run $byhand as SYS: it enables the triggers of OPPAYMENTS again if needed, puts the undo back and drops the index of the run." Red
         return
     fi
     script_line cmd "$RUN_SQL_DIR/recover.sql" "$RUN_ID"
@@ -2124,7 +2170,7 @@ repair_run() {   # STATUS
     for line in "${OUT[@]}"; do
         if [[ $line == 'ANON_RECOVER|ACTIVE|'* ]]; then
             what='The worker session was lost, but the run still works in the database: it ends by itself and enables the triggers of OPPAYMENTS again. anon_meta.epf_run says when'
-            if (( tuned )); then what+="; then run $byhand as SYS to put the undo back"; fi
+            if (( tuned )); then what+="; then run $byhand as SYS to put the undo back and drop the index"; fi
             write_wrapped '         ' "$what. A new run resumes from the first part not done." Yellow
         elif [[ $line =~ $re ]]; then
             what='the run is recorded as failed'
@@ -2132,6 +2178,8 @@ repair_run() {   # STATUS
             write_wrapped '         ' "The worker session was lost: $what." Yellow
         elif [[ $line =~ ^ANON_TUNE[|]UNDO[|]RESTORED[|]([^|]*) ]]; then
             write_out "         undo: retention back to ${BASH_REMATCH[1]} s"
+        elif [[ $line =~ ^ANON_TUNE[|]INDEX[|]DROPPED[|]([^|]*) ]]; then
+            write_out "         index: ${BASH_REMATCH[1]} dropped"
         fi
     done
 }

@@ -13,8 +13,9 @@ for the user's runs (`22_epf_clone_runs.md`). It gave EPF its own ini file, rewr
 runs (both PASS, but on a clone anonymized before: no EPF part ran), made EPF log in like OP (SYS
 and its password, never `/ as sysdba`), and made OP and EPF find their tablespaces themselves.
 It also brought OP's regression suite up to date with commit 5e6f010, and OP's Windows screen
-and report level with the Linux code. What is left is the user's run on a fresh clone
-(section 5).
+and report level with the Linux code. A fourth session (2026-12-08) read the user's runs on
+three fresh clones: two looked hung but were working, and EPF now builds the index the bulk
+hashes need (section 3). What is left is in section 5.
 
 ## 1. Ground rules from the user (still in force)
 
@@ -100,7 +101,8 @@ and report level with the Linux code. What is left is the user's run on a fresh 
 - Every run leaves a folder in `epf/logs/` with `report.html`, `report.txt`, `verify.txt`,
   `console.log`, `results.txt`, `manifest.txt` and `inventory.sql`.
 - Tuning: redo becomes 4 groups of 1 GB (they stay); undo_retention is 60 while the run works
-  and is put back after it (`run/tune.sql`, `--no-tune`). The redo of a pluggable database is
+  and is put back after it; an index on payment(bulk_payment_id) is built when there is none
+  and dropped after it (`run/tune.sql`, `--no-tune`). The redo of a pluggable database is
   left as it is.
 - Verifier: `epf/verify/verify_epf_coverage.sql [run id]` is read-only and independent of the
   engine.
@@ -212,6 +214,72 @@ Other changes:
   (10 packages dropped, 47 privileges revoked); a reinstall run recording the three grants;
   a blocked cleanup (fake `epf_tune` row); a full cleanup (10 packages, 50 privileges,
   record emptied).
+
+**The fresh-clone runs (fourth session, 2026-12-08).** The user ran OP and EPF on three fresh
+clones, on the database host over SSH through a VPN. The files are in `test_output_transfer/`
+(untracked: they name the instances). With them are two diagnoses that M365 Copilot wrote on the
+host, from `v$session`, `v$sql` and the step log. Here the clones are 1, 2 and 3:
+
+- **Clone 1:** OP completed, PASS. EPF looked hung in its first part, account numbers, with
+  2,023,332 payments. It was working:
+  - 93% of its reads came from one statement of the application's
+    `payment_utils.GetBulkPaymentHash`,
+    `SELECT * FROM PAYMENT P WHERE P.BULK_PAYMENT_ID = :B1 ORDER BY P.PAYMENT_ID DESC`;
+  - with no index on that column, each execution was a full scan (65,800 blocks, 0.44 s);
+  - 32,921 bulks took 4 hours. At about 13 payments a bulk, there are some 155,000 bulks, so
+    about 19 hours for that loop alone. Part 50 (codes) has the same loop;
+  - check 17 had said so, but as OPTIONAL;
+  - the user pressed Ctrl+C, which waits for the end of the part, and then the VPN dropped.
+- **Clone 2:** OP completed. EPF was not started.
+- **Clone 3:** OP looked hung in the CODE phase. It was working on histo_reglement (19,001,554
+  rows):
+  - one column took 43 minutes;
+  - the work ran at degree 4, with index upkeep (`db file sequential read` on one of its
+    indexes);
+  - it reached 85% of the CODE phase after 3 h 10;
+  - Ctrl+C, then the VPN dropped.
+- **Neither run was ended by the dropped connection.** Both wrappers ignore SIGHUP by design
+  (OP user guide, section 8). The run goes on without its screen, the Ctrl+C was already asked
+  for, and a part, or OP's column, finishes before the stop. The user was told what to do:
+  - clone 3: wait for the stop (STOPPED, triggers enabled), then run OP again in `tmux`: it
+    resumes;
+  - clone 1: the part cannot be sped up, since it is one transaction that locks PAYMENT
+    EXCLUSIVE. The Copilot advice to build the index ONLINE during the run would only wait
+    behind that lock. So: kill the session, let the part roll back, run `recover.sql 1` as SYS,
+    then the fixed EPF;
+  - clone 2: wait for the fix.
+- **The fix, `run/tune.sql`:**
+  - **Building it.** When PAYMENT has no usable index that begins with `bulk_payment_id`, ON
+    builds `oppayments.epf_anon_payment_bulk` where the indexes of PAYMENT are. The build is
+    serial and not ONLINE, because ONLINE needs Enterprise Edition, with `ddl_lock_timeout` 60.
+    The index is recorded in `anon_meta.epf_tune` before it is built.
+  - **Dropping it.** OFF drops it at the end of the run, and so does `recover.sql`, through
+    OFF.
+  - **Other indexes.** An index the copy already has is used and left alone (THERE). A leftover
+    of a lost run is reused, then dropped (REUSED).
+  - **When it cannot be built.** The run ends FAILED before any change (`finish.sql NOINDEX`),
+    exit 1, with the reason and what to do.
+  - **Check 17** is INFO now.
+  - **Elsewhere.** The ready banner, the step title "(redo, undo, index)", `--help`,
+    `epf/README.md`, and the `--cleanup` message. The `recover.sql` and `cleanup.sql` comments
+    give `sqlplus sys@<database> as sysdba`, no more `/ as sysdba`.
+- **A bug found on the way:** when a run stopped before its work, the wrapper put the undo back
+  before it ended the run, so `undo_off` saw "a run still works" and left `undo_retention` at
+  60. This happened on Ctrl+C during step 2, and now on a failed index. Now the run is ended
+  first, then the undo is put back.
+- **Tested in the container:**
+  - fresh fixture: dry run (check 17 "none", exit 0), then a run: the index built, then
+    dropped, PASS, nothing left in `epf_tune`, undo 900;
+  - the name taken by another index: ORA-00955, FAILED, exit 1, 0 parts done, 11 triggers
+    still enabled, undo put back;
+  - an index of the client's: THERE, used, still there after;
+  - a leftover of a lost run: REUSED, then dropped;
+  - `recover.sql` with a leftover: DROPPED, and a second time NONE;
+  - `--cleanup` with a leftover: blocked, "The undo settings or the index run ... changed are
+    not put back".
+- **Not changed:** OP. Its slow columns on histo_reglement are the size of the table plus its
+  indexes, not a hang. Setting OP's indexes aside during the update was discussed with the
+  user on 2026-12-07 and left for a measured need. This is the first measure.
 
 ## 4. Testing in the container
 
@@ -402,11 +470,15 @@ OP's, the tablespaces found by OP and EPF, OP's regression suite brought up to d
 all of it pushed. Then the two bank-detail choices were documented in OP's template ini and
 user guide (section 4), committed on main.
 
+Done in the fourth session: the user's three fresh-clone runs read, EPF's bulk index (section 3).
+
 Left:
 
-1. **The user's run on a fresh clone** (neither OP nor EPF anonymized before), from a new pull
-   of main, following `22_epf_clone_runs.md`: OP, then EPF, without an ini. The first runs were
-   on a clone anonymized before, so no EPF part ran. They send back the exit code,
+1. **The user's runs on the three fresh clones go on**, from a new pull of main, in `tmux` on
+   the database host: on clone 3, OP again (it resumes); on clone 1, EPF again once its killed
+   session has rolled back and `recover.sql 1` has run; on clone 2, EPF. Then EPF's first
+   parts on client data can be read: the step title "(redo, undo, index)" and its index line,
+   and the time of the account-numbers part. They send back the exit code,
    `report.html`, `verify.txt`, `manifest.txt` (`report.txt` and `console.log` for exit code 1
    or 2) and how the screen looked on a real terminal (colours, the status line, dry run and
    `--cleanup`), which the container cannot show. Read the files, fix what they show, test the

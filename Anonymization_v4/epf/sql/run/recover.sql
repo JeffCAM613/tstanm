@@ -5,9 +5,9 @@
 -- run - a failure and a stop included - but not when its own session is lost
 -- (the connection broken, the window closed). Sent by the wrapper
 -- (run_epf_anonymization.sh) to its monitor session (as SYS) when that
--- happens; can be run by hand from any session as SYSDBA:
+-- happens; can be run by hand as SYS, from any host that reaches the database:
 --
---   sqlplus / as sysdba @epf/sql/run/recover.sql <run id>
+--   sqlplus sys@<database> as sysdba @epf/sql/run/recover.sql <run id>
 --
 -- It changes nothing while the run's session is still in the database: a lost
 -- connection does not stop a call that is under way, and the run then ends by
@@ -15,10 +15,11 @@
 -- when it is still RUNNING, and enables again exactly the triggers the run
 -- disabled and did not enable (anon_meta.epf_trigger_state) - a trigger that
 -- was disabled before the run stays disabled. The undo settings a run changed
--- for its work (run/tune.sql) are put back too, once no run works.
+-- for its work (run/tune.sql) are put back too, and the index it built on
+-- PAYMENT is dropped, once no run works.
 --
 -- Prints ANON_RECOVER|<ACTIVE | ENDED>|<runs ended>|<triggers enabled>|<triggers that could not be>
---        and tune.sql's ANON_TUNE|UNDO|... line
+--        and tune.sql's ANON_TUNE|UNDO|... and ANON_TUNE|INDEX|... lines
 -- ============================================================================
 
 SET ECHO OFF TAB OFF FEEDBACK OFF VERIFY OFF HEADING OFF PAGESIZE 0 LINESIZE 32767 TRIMOUT ON
@@ -55,5 +56,5 @@ BEGIN
 END;
 /
 
--- The undo settings, unless a run still works.
+-- The undo settings and the index, unless a run still works.
 @@tune.sql OFF &1 1024

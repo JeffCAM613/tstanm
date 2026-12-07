@@ -217,8 +217,9 @@ new_run_state() {   # VERSION DRY TNS DATABASE
     : > "$RUN_REPORT"
     RUN_ERRORS=()
     RUN_REFUSAL=''
-    # 1 once tune.sql has set the undo for the work: it is put back at its end.
-    TUNED=0
+    # 1 once tune.sql has set the undo or built the index for the work: put
+    # back or dropped at its end. INDEX_ERROR: why that index could not be built.
+    TUNED=0; INDEX_ERROR=''
     STATUS_HINT=''; VERIFY_HINT=''
     D_KEY=(); D_STATUS=(); D_SECONDS=()
     CHECK_LINES=()
@@ -798,7 +799,7 @@ show_plan_summary() {
 # Before the question to start: what the run will change, and that it cannot
 # be undone.
 show_ready_banner() {
-    local text count i k list triggers=''
+    local text count i k list triggers='' index=''
     local -a todo=() before=()
     write_out ''
     write_rule
@@ -829,7 +830,13 @@ show_ready_banner() {
         write_wrapped '  - ' 'the bank details of the payments are kept: their client data stays, and the result is INCOMPLETE' Yellow
     fi
     if (( RUN_TUNE_ON && ${#todo[@]} > 0 )); then
-        write_wrapped '  - ' 'the database is made ready first: four redo groups of 1 GB where they are smaller (they stay), and an undo retention of 60 s while it works' White
+        index=''
+        for (( i = 0; i < ${#C_CODE[@]}; i++ )); do [ "${C_CODE[i]}" = PAYMENT_BULK_INDEX ] && index=${C_STATE[i]}; done
+        if [ "$index" = none ]; then
+            write_wrapped '  - ' 'the database is made ready first: four redo groups of 1 GB where they are smaller (they stay), and an undo retention of 60 s and an index on payment(bulk_payment_id) while it works' White
+        else
+            write_wrapped '  - ' 'the database is made ready first: four redo groups of 1 GB where they are smaller (they stay), and an undo retention of 60 s while it works' White
+        fi
     fi
     write_wrapped '  ' 'It cannot be undone: run it on a restored copy only.' White
     write_rule
