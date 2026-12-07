@@ -12,7 +12,9 @@ for the user's runs (`22_epf_clone_runs.md`). It gave EPF its own ini file, rewr
 `epf/README.md`, and committed the work on main. A third session read the user's first clone
 runs (both PASS, but on a clone anonymized before: no EPF part ran), made EPF log in like OP (SYS
 and its password, never `/ as sysdba`), and made OP and EPF find their tablespaces themselves.
-What is left is the user's run on a fresh clone (section 5).
+It also brought OP's regression suite up to date with commit 5e6f010, and OP's Windows screen
+and report level with the Linux code. What is left is the user's run on a fresh clone
+(section 5).
 
 ## 1. Ground rules from the user (still in force)
 
@@ -21,7 +23,10 @@ What is left is the user's run on a fresh clone (section 5).
   EPF find their tablespaces themselves ("the schemas are always the same. op and oppayments
   (epf). including indexes"). For that, OP's two wrappers (`anon.sh`, `anon.ps1`), its
   `10_create_metadata_schema.sql`, its template, its tracked `anonymization.ini` and its user
-  guide were changed, and `op/sql/run/tablespaces.sql` was added (section 3).
+  guide were changed, and `op/sql/run/tablespaces.sql` was added (section 3). A second
+  exception, the same day ("Port, then push"): OP's Windows screen and report
+  (`op/lib/anon_screen.ps1`) were brought level with what 5e6f010 gave the Linux code
+  (section 4).
 - Never expose or log a password. In the container the SYS password is
   `printenv ORACLE_PASSWORD`, read inside the container only: never print it.
 - The user runs the launchers on the clones themselves (they have host root and sysdba). You
@@ -38,7 +43,9 @@ What is left is the user's run on a fresh clone (section 5).
   Then the user asked to push OP as well: "everything so i can clone this, run it without
   anything missing". The 16 `op/` and `config/` files changed before that session, and
   `op/sql/run/status.sql`, were committed after 3e573c4, and all of it was pushed. A clone
-  of main runs OP and EPF. The only files left out are the ones that name clients:
+  of main runs OP and EPF. The third session's commits (the tablespaces and the login, the
+  regression suite, the Windows port) were pushed too, on the user's "Port, then push". The
+  only files left out are the ones that name clients:
   - the four notes above;
   - `epf/sql/verify_e2c_keyvalue.sql` and `verify_e2c_refs.sql`, which name instances;
   - `unofficial docs/EPF-Anonymization/03_*.md` and `04_*.md`, which name an instance and the
@@ -252,16 +259,33 @@ leaves the MASK keys out, and `--auto` needs them).
     account's CB_ translation, same shape; IBAN emptied); one kept gives INCOMPLETE; a run
     with no choice is refused (ORA-20014).
 
-  The full suite: 707 checks pass, 5 fail. The 5 are the Windows/Linux parity checks of S19,
-  S22 and S23 (report.html and the end of the run on the screen); see the next bullet.
-- **A gap in OP's Windows report, from 5e6f010** (found by S23; not fixed, it is in `op/`):
-  5e6f010 taught `anon_results.awk` (Linux) the synthetic bank details, but not
-  `anon_screen.ps1` (Windows). From the same run folder, the Linux `report.html` lists a
-  verification line "Synthetic bank details" (part BANK_DETAILS) and counts the DERIVE columns
-  under "Attributes anonymized" (22). The Windows page has neither (21). The fix is in
-  `anon_screen.ps1`: the DERIVE rule with SELF_CODE in the figures, and BANK_DETAILS =
-  "Synthetic bank details" in the verification parts, in `anon_results.awk`'s order. It
-  needs the user's OK (`op/` is the reference). The user's runs use the Linux wrapper.
+  The full suite then: 707 checks pass, 5 fail: the Windows/Linux parity checks of S19, S22
+  and S23 (report.html and the end of the run on the screen). The next bullet fixed them.
+- **OP's Windows screen and report, brought level with 5e6f010** (the user's OK: "Port, then
+  push"). 5e6f010 changed the Linux code (`anon_results.awk`, `anon_end.awk`,
+  `anon_screen.sh`) but not `op/lib/anon_screen.ps1`. So from the same run folder, the Linux
+  `report.html` had a verification line "Synthetic bank details" and 22 columns under
+  "Attributes anonymized", and the Windows page had neither (21). Ported to
+  `anon_screen.ps1`, line for line with the Linux code:
+  - the figures: DERIVE counted with SELF_CODE (attributes); a column whose every step is
+    DISABLED is not counted; a kept bank choice ("Master bank details", "Transaction
+    IBAN/RIB") is listed with the switches off;
+  - the verification parts: BANK_DETAILS = "Synthetic bank details", in the Linux order; a
+    DISABLED check is not counted as checked, and the end screen adds "N kept as they are";
+  - the wording: "Labels anonymized", "Attributes anonymized", "anonymized with it";
+  - the switches table: "Other free text", then the two bank choices;
+  - under a heading with no live view: "still running ... live view paused, the database is
+    busy; the run goes on", as on Linux;
+  - a bug: when a poll timed out, `anon.ps1` set `$state.PauseNoted`, which the run state did
+    not have. Under `Set-StrictMode -Version 2.0` that throws, so the first poll that took over
+    60 s would have ended a Windows run FAILED, its worker session closed in the middle of a
+    statement. The run state has it now.
+
+  Tests: S19, S22 and S23 pass (83 checks). S24 now also writes report.html and the end
+  screen of both "one choice kept" runs and compares Windows with Linux. Full suite: 718
+  checks pass, 0 fail. The suite does not reach the Windows switches table, the live note or
+  the ready banner: those were checked on their own (`anon_screen.ps1` dot-sourced under
+  `Set-StrictMode -Version 2.0`, its output stubbed), 16 checks pass.
 - **Test inputs from this session:**
   - broken `epf_utils`: replace `GetDataHashCode` with one that returns `TO_CHAR(1 / 0)` for
     one table;
@@ -353,7 +377,8 @@ some parts done), the how-to `22_epf_clone_runs.md`, and the user's answers:
 
 Done in the third session: the user's first clone runs read (section 3), EPF's login made
 OP's, the tablespaces found by OP and EPF, OP's regression suite brought up to date with
-5e6f010 (section 4).
+5e6f010, OP's Windows screen and report brought level with the Linux code (section 4), and
+all of it pushed.
 
 Left:
 
@@ -364,14 +389,13 @@ Left:
    or 2) and how the screen looked on a real terminal (colours, the status line, dry run and
    `--cleanup`), which the container cannot show. Read the files, fix what they show, test the
    fix in the container, and add the gaps a clone shows to the inventory. Check the
-   `tablespace_data`/`tablespace_index` lines of both manifests.
-2. **OP's Windows report gap** (section 4): fix `op/lib/anon_screen.ps1` for the synthetic
-   bank details if the user says so; S19, S22 and S23 then pass too. (OP's regression suite
-   itself was brought up to date with 5e6f010 in the third session.)
-3. **A question to relay to the other workspace's AI, if useful:** which
+   `tablespace_data`/`tablespace_index` lines of both manifests. A run with OP's Windows
+   wrapper uses the code ported in the third session: the suite checks its report and end
+   screen against Linux, but no live Windows run has used it yet (there is no relay).
+2. **A question to relay to the other workspace's AI, if useful:** which
    `transmission_bank_param` keys hold values on the clones. The fixture has DNValue (3 rows)
    and FX_OTHER_KEY (4 rows, all NULL); the inventory decides only DNValue.
-4. **Once testing is complete (the user's word):** a release version that keeps only what is
+3. **Once testing is complete (the user's word):** a release version that keeps only what is
    needed. That means deleting the old `epf/sql` scripts and `epf/reference op wrapper script/`,
    and deciding about the notes in `unofficial docs`.
 

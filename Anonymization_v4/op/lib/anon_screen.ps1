@@ -125,7 +125,7 @@ function New-RunState {
     if ($DryRun) { $mode = 'DRYRUN' }
     return [pscustomobject]@{
         Settings = $Settings; Version = $Version; DryRun = $DryRun; Mode = $mode; Tns = $Tns; Database = $Database;
-        RunId = [long]0; Folder = $null; Worker = $null; Monitor = $null; Live = $true; LastStep = [long]0;
+        RunId = [long]0; Folder = $null; Worker = $null; Monitor = $null; Live = $true; PauseNoted = $false; LastStep = [long]0;
         Working = $false; Verifying = $false; Prepare = @(); InventorySql = @(); Inventory = $null;
         Report = (New-Object 'System.Collections.Generic.List[string]');
         Durations = (New-Object 'System.Collections.Generic.List[object]');
@@ -351,7 +351,7 @@ function Get-StepObjects {
     if ($Step.Phase -eq 'CODE') { return ,@($object -replace ' .*$', '') }
     if ($object -match '^([^.]+)\.\[([^\]]*)\]') {
         $table = $Matches[1]
-        return ,@($Matches[2].Split(',') | ForEach-Object { $table + '.' + ($_ -replace '\(masked\)$', '').Trim() })
+        return ,@($Matches[2].Split(',') | ForEach-Object { $table + '.' + ($_ -replace '\(anonymized\)$', '').Trim() })
     }
     return ,@($object -replace ' .*$', '')
 }
@@ -454,8 +454,14 @@ function Show-FlowStatus {
     $f = $state.Flow
     if ($null -eq $f -or -not $f.Open) { return }
     $text = ''
-    if ($f.Steps[$f.N - 1].Header) {
-        if ($null -eq $Poll -or $null -eq $Poll.Progress) { return }
+    if ($f.Steps[$f.N - 1].Header -and ($null -eq $Poll -or $null -eq $Poll.Progress)) {
+        # Under a heading the screen shows what the last look at the run
+        # found. With no look at it - the live view paused or off - it
+        # would stand still, as if the run did: say that it goes on.
+        $words = Get-LiveNote
+        if ($words -eq '') { return }
+        $text = '         still running ' + (Format-Clock ((Get-Date) - $f.Started).TotalSeconds) + ' . ' + $words
+    } elseif ($f.Steps[$f.N - 1].Header) {
         $p = $Poll.Progress
         $key = Get-KindKey $p.Phase
         if ($key -eq '') { return }
@@ -499,6 +505,15 @@ function Show-FlowStatus {
     }
 }
 
+# Why the screen has no live figures, in words: empty while the live view
+# works.
+function Get-LiveNote {
+    $state = $script:Run
+    if ($null -eq $state.Monitor -or -not $state.Live) { return 'no live view; the run goes on' }
+    if ($null -ne $state.Monitor.Await) { return 'live view paused, the database is busy; the run goes on' }
+    return ''
+}
+
 # ----------------------------------------------------------------------------
 # Getting ready: the switches
 # ----------------------------------------------------------------------------
@@ -522,7 +537,12 @@ function Show-Switches {
         if ($id -eq 'n' -or $desc -eq 'n' -or $attr -eq 'n') { $color = 'Yellow' }
         Write-Out ('   ' + $script:CategoryNames[$c].PadRight(26) + $word[$id].PadRight(15) + $word[$desc].PadRight(9) + $word[$attr]) $color
     }
-    Write-Out ('   ' + 'Free text'.PadRight(26) + 'always emptied')
+    Write-Out ('   ' + 'Other free text'.PadRight(26) + 'always emptied')
+    foreach ($pair in @(@('MASK_BANK_ACCOUNT_DETAILS', 'Master bank details'), @('MASK_TRANSACTION_BANK_DETAILS', 'Transaction IBAN/RIB'))) {
+        $what = 'anonymize'
+        if ($Settings[$pair[0]] -ne 'y') { $what = 'keep for troubleshooting'; $off += $pair[1] }
+        Write-Out ('   ' + $pair[1].PadRight(26) + $what)
+    }
     if ($off.Count -eq 0) {
         Write-Out '   Every switch is on: a full anonymization.'
     } else {
@@ -584,10 +604,10 @@ function Show-ReadyBanner {
             $before = ' (' + (Format-Count $plan.Identities.Known) + ' of them translated by an earlier run, with the same value)'
         }
         Write-Wrapped '  - ' ((Format-Plural $ids 'identity' 'identities') + ' get their E_, P_, T_, X_ or CB_ value, in ' +
-                              (Format-Plural $plan.Scope.Code 'identifier column') + '; their labels and attributes are masked with it' +
+                              (Format-Plural $plan.Scope.Code 'identifier column') + '; their labels and attributes are anonymized with it' +
                               $before) 'White'
         Write-Wrapped '  - ' ((Format-Plural $plan.Scope.Free 'free-text column') + ' emptied, ' +
-                              (Format-Plural ($plan.Scope.Labels + $plan.Scope.Attributes) 'label and attribute column') + ' masked') 'White'
+                              (Format-Plural ($plan.Scope.Labels + $plan.Scope.Attributes) 'label and attribute column') + ' anonymized') 'White'
     }
     $off = @((Get-SwitchKeys) | Where-Object { $State.Settings[$_] -eq 'n' })
     if ($off.Count -gt 0) {
@@ -722,12 +742,31 @@ function Get-Figures {
     # on, as the live line counts them.
     $freeTables = @($Results.Steps | Where-Object { $_.Phase -eq 'NULL_OUT' -and $_.Status -ne 'SKIPPED' } |
                     ForEach-Object { $_.Object -replace '\..*$', '' } | Sort-Object -Unique)
+    # A column a switch keeps as it is - every step on it DISABLED - is not
+    # worked on, so it is not one of the columns of the work. A step is on
+    # one column (its object up to the first space) or, for labels and
+    # attributes, on one group: table.[rule/category].
+    $keyOn = @{}
+    $keyOff = @{}
+    foreach ($s in $Results.Steps) {
+        if ($s.Phase -notin @('NULL_OUT', 'CODE', 'DESCRIPTION', 'SELF_CODE', 'DERIVE')) { continue }
+        $key = $s.Phase + '|' + ($s.Object -replace ' .*$', '').ToLowerInvariant()
+        if ($s.Status -eq 'DISABLED') { $keyOff[$key] = $true }
+        elseif ($s.Status -ne 'SKIPPED') { $keyOn[$key] = $true }
+    }
+    $worked = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($i in $here) {
+        $key = $i.Rule + '|' + ($i.Table + '.[' + $i.Rule + '/' + $i.Category + ']').ToLowerInvariant()
+        if ($i.Rule -in @('NULL_OUT', 'CODE', 'DERIVE')) { $key = $i.Rule + '|' + ($i.Table + '.' + $i.Column).ToLowerInvariant() }
+        if ($keyOff.ContainsKey($key) -and -not $keyOn.ContainsKey($key)) { continue }
+        $worked.Add($i)
+    }
     $fig = [pscustomobject]@{
-        Free = [pscustomobject]@{ Columns = @($here | Where-Object { $_.Rule -eq 'NULL_OUT' }).Count;
+        Free = [pscustomobject]@{ Columns = @($worked | Where-Object { $_.Rule -eq 'NULL_OUT' }).Count;
                                   Tables = $freeTables.Count; Rows = 0.0; Ms = 0.0 }
-        Ids = [pscustomobject]@{ Columns = @($here | Where-Object { $_.Rule -eq 'CODE' }).Count; Rows = 0.0; X = 0.0; Ms = 0.0; NoClient = 0 }
-        Labels = [pscustomobject]@{ Columns = @($here | Where-Object { $_.Rule -eq 'DESCRIPTION' }).Count; Rows = 0.0; Ms = 0.0 }
-        Attrs = [pscustomobject]@{ Columns = @($here | Where-Object { $_.Rule -eq 'SELF_CODE' }).Count; Rows = 0.0; Ms = 0.0 }
+        Ids = [pscustomobject]@{ Columns = @($worked | Where-Object { $_.Rule -eq 'CODE' }).Count; Rows = 0.0; X = 0.0; Ms = 0.0; NoClient = 0 }
+        Labels = [pscustomobject]@{ Columns = @($worked | Where-Object { $_.Rule -eq 'DESCRIPTION' }).Count; Rows = 0.0; Ms = 0.0 }
+        Attrs = [pscustomobject]@{ Columns = @($worked | Where-Object { $_.Rule -eq 'SELF_CODE' -or $_.Rule -eq 'DERIVE' }).Count; Rows = 0.0; Ms = 0.0 }
         Review = (New-Object 'System.Collections.Generic.List[object]'); ReviewRows = 0.0; ReviewColumns = 0;
         Rows = 0.0; Tables = 0; XParties = 0.0; NotHere = 0; TablesNotHere = 0; ColumnsNotHere = 0;
         SwitchesOff = @(); Expected = 'PASS'; Recorded = 0.0; Reused = 0.0
@@ -742,6 +781,7 @@ function Get-Figures {
             'CODE'        { $target = $fig.Ids }
             'DESCRIPTION' { $target = $fig.Labels }
             'SELF_CODE'   { $target = $fig.Attrs }
+            'DERIVE'      { $target = $fig.Attrs }
             'MAPPING'     {
                 if ($counted) { $fig.Recorded += $s.Rows }
             }
@@ -778,6 +818,13 @@ function Get-Figures {
         if ($s.Desc -eq 'N') { $fig.SwitchesOff += ($name + ' labels') }
         if ($s.Attr -eq 'N') { $fig.SwitchesOff += ($name + ' attributes') }
     }
+    # The bank details a choice kept as they are: N in the run's configuration.
+    if ($null -ne $Results.Config) {
+        foreach ($pair in @(@('mask_bank_account_details', 'Master bank details'), @('mask_transaction_bank_details', 'Transaction IBAN/RIB'))) {
+            $choice = $Results.Config.PSObject.Properties[$pair[0]]
+            if ($null -ne $choice -and [string]$choice.Value -ceq 'N') { $fig.SwitchesOff += $pair[1] }
+        }
+    }
     $drift = 0
     if ($null -ne $Results.IdNotes) { $drift = $Results.IdNotes.Drift }
     if ($fig.ReviewRows -gt 0 -or $drift -gt 0) { $fig.Expected = 'REVIEW REQUIRED' }
@@ -789,14 +836,14 @@ function Get-Figures {
 function Get-VerifyParts {
     param($Results)
     $names = [ordered]@{ 'SETUP' = 'Run to verify'; 'IDENTITY' = 'Identities and translations'; 'RESIDUAL' = 'Identifier columns';
-                         'FREETEXT' = 'Free text'; 'LABELS' = 'Labels and attributes'; 'MAPPING' = 'Mapping integrity';
-                         'SETTINGS' = 'Protections switched off' }
+                         'FREETEXT' = 'Free text'; 'BANK_DETAILS' = 'Synthetic bank details'; 'LABELS' = 'Labels and attributes';
+                         'MAPPING' = 'Mapping integrity'; 'SETTINGS' = 'Protections switched off' }
     $parts = New-Object 'System.Collections.Generic.List[object]'
     foreach ($k in $names.Keys) {
         $rows = @($Results.Verify | Where-Object { $_.Part -eq $k -and $_.Status -ne 'INFO' -and $_.Status -ne 'WARN' })
         if ($rows.Count -eq 0) { continue }
         $parts.Add([pscustomobject]@{ Part = $k; Name = $names[$k];
-                                      Checked = @($rows | Where-Object { $_.Status -ne 'SKIP' }).Count;
+                                      Checked = @($rows | Where-Object { $_.Status -ne 'SKIP' -and $_.Status -ne 'DISABLED' }).Count;
                                       Failed = @($rows | Where-Object { $_.Status -eq 'FAIL' }).Count;
                                       Review = @($rows | Where-Object { $_.Status -eq 'REVIEW' }).Count;
                                       Off = @($rows | Where-Object { $_.Status -eq 'DISABLED' }).Count;
@@ -875,8 +922,8 @@ function Show-WorkTable {
     $rows = @(
         @('Free text emptied', $Fig.Free.Columns, $Fig.Free.Rows, $null, $Fig.Free.Ms),
         @('Identifiers renamed', $Fig.Ids.Columns, $Fig.Ids.Rows, $Fig.Ids.X, $Fig.Ids.Ms),
-        @('Labels masked', $Fig.Labels.Columns, $Fig.Labels.Rows, $null, $Fig.Labels.Ms),
-        @('Attributes masked', $Fig.Attrs.Columns, $Fig.Attrs.Rows, $null, $Fig.Attrs.Ms))
+        @('Labels anonymized', $Fig.Labels.Columns, $Fig.Labels.Rows, $null, $Fig.Labels.Ms),
+        @('Attributes anonymized', $Fig.Attrs.Columns, $Fig.Attrs.Rows, $null, $Fig.Attrs.Ms))
     foreach ($r in $rows) {
         $x = '-'
         if ($null -ne $r[3]) { $x = Format-Count $r[3] }
@@ -1083,8 +1130,10 @@ function Show-DoneEnd {
             }
             $color = ''
             if ($p.Failed -gt 0) { $color = 'Red' } elseif ($p.Review -gt 0) { $color = 'Yellow' }
+            $note = ''
+            if ($p.Off -gt 0) { $note = '   ' + (Format-Count $p.Off) + ' kept as they are' }
             Write-Out ('   ' + $p.Name.PadRight(30) + (Format-Count $p.Checked).PadLeft(8) + (Format-Count $p.Failed).PadLeft(9) +
-                       (Format-Count $p.Review).PadLeft(13)) $color
+                       (Format-Count $p.Review).PadLeft(13) + $note) $color
         }
     }
     Show-Unclassified $results $Fig $false

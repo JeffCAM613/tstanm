@@ -94,14 +94,15 @@ results_of_last_run() {
   grep '^ANON_R_' "$WORK/session.log" > "$WORK/results.txt"
 }
 # report.html, written from results.txt and a manifest by the wrapper's own
-# code (anon_html.ps1): $WORK/run/report.html. Args: mode status verdict code.
+# code (anon_html.ps1): $WORK/run/report.html. Args: mode status verdict code
+# [MASTER TX].
 html_report() {
   rm -rf "$WORK/run" && mkdir -p "$WORK/run"
   cp "$WORK/results.txt" "$WORK/run/results.txt"
   # The two bank-detail choices: the wrappers always write them, and the
-  # suite's runs make them y.
-  printf 'run=R-%06d\nmode=%s\ntool_version=test\ndatabase=XEPDB1\nstatus=%s\nverdict=%s\nexit_code=%s\nmask_bank_account_details=y\nmask_transaction_bank_details=y\n' \
-         "$(last_run)" "$1" "$2" "$3" "$4" > "$WORK/run/manifest.txt"
+  # suite's runs make them y unless a scenario gives them (MASTER TX, as run).
+  printf 'run=R-%06d\nmode=%s\ntool_version=test\ndatabase=XEPDB1\nstatus=%s\nverdict=%s\nexit_code=%s\nmask_bank_account_details=%s\nmask_transaction_bank_details=%s\n' \
+         "$(last_run)" "$1" "$2" "$3" "$4" "${5:-y}" "${6:-y}" > "$WORK/run/manifest.txt"
   powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "\$ErrorActionPreference = 'Stop'; . '$(cygpath -w "$V4/op/lib/anon_screen.ps1")';
      . '$(cygpath -w "$V4/op/lib/anon_html.ps1")'; \$null = Write-HtmlReport '$(cygpath -w "$WORK/run")'" \
      || ko "report.html could not be written"
@@ -887,6 +888,15 @@ if wanted S24; then
         "$(val "SELECT COUNT(*) FROM op.compte_banque WHERE code = $acct
                    AND code_bban = op.anon_engine.bank_value($acct, 'CODE_BBAN', NULL, '$bban')")" "1"
   verify; check "  ... verification: INCOMPLETE (transaction details kept)" "$RC" "4"
+  # The end of the run and report.html name what was kept, and the Linux
+  # wrapper's code shows the same from the same files.
+  results_of_last_run
+  html_report EXECUTE COMPLETED INCOMPLETE 4 y n
+  check "  ... the end of the run: the same on Windows and on Linux" "$(end_parity COMPLETED INCOMPLETE Yellow)" "same"
+  check "  ... it names the transaction details as switched off, and a part with checks kept" \
+        "$(grep -c 'but Transaction IBAN/RIB were switched off' "$WORK/end_ps.txt")/$(grep -q 'kept as they are$' "$WORK/end_ps.txt" && echo kept)" "1/kept"
+  check "  ... report.html says what was kept, the same from the Linux wrapper's code" \
+        "$(grep -q 'kept as they are' "$WORK/run/report.html" && echo kept)/$(html_parity)" "kept/same"
 
   fresh
   sysrun "UPDATE op.compte_banque SET code_bban = '$bban' WHERE code = 'BKONLY';
@@ -895,6 +905,13 @@ if wanted S24; then
   check "master details kept, transaction details masked: EXECUTE completes" "$RC" "0"
   check "  ... the BBAN kept, the IBAN emptied" "$(bank_details)" "kept/emptied"
   verify; check "  ... verification: INCOMPLETE (master details kept)" "$RC" "4"
+  results_of_last_run
+  html_report EXECUTE COMPLETED INCOMPLETE 4 n y
+  check "  ... the end of the run: the same on Windows and on Linux" "$(end_parity COMPLETED INCOMPLETE Yellow)" "same"
+  check "  ... it names the master details as switched off, and their checks as kept" \
+        "$(grep -c 'but Master bank details were switched off' "$WORK/end_ps.txt")/$(grep -c 'Synthetic bank details .* kept as they are$' "$WORK/end_ps.txt")" "1/1"
+  check "  ... report.html says what was kept, the same from the Linux wrapper's code" \
+        "$(grep -q 'kept as they are' "$WORK/run/report.html" && echo kept)/$(html_parity)" "kept/same"
 
   # No choice given: refused. A missing choice must not turn the masking off.
   check "no bank-detail choice given: refused" \

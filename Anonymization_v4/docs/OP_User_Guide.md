@@ -180,7 +180,9 @@ OP, creates or updates `ANON_META`, installs the engine and loads the inventory.
    Counterparty (T_)         yes            yes      yes
    Unclassified party (X_)   yes            yes      yes
    Bank account (CB_)        yes            yes      yes
-   Free text                 always emptied
+   Other free text           always emptied
+   Master bank details       anonymize
+   Transaction IBAN/RIB      anonymize
    Every switch is on: a full anonymization.
 ```
 
@@ -242,8 +244,8 @@ One line for each kind of work, rewritten in place while it counts:
    What                          Columns   Rows to change   Of them X_
    Free text emptied                  61       31,204,331            -
    Identifiers renamed               252        9,412,118       41,203
-   Labels masked                       3            5,077            -
-   Attributes masked                  21           18,940            -
+   Labels anonymized                   3            5,077            -
+   Attributes anonymized              21           18,940            -
    Left as they are, for review        3            1,204            -
 ```
 
@@ -280,8 +282,8 @@ says what it will change and asks:
  ===============================================================================
   Ready. This replaces the client data of OP on OPDB:
   - 2,941 identities get their E_, P_, T_, X_ or CB_ value, in 252 identifier columns; their labels
-    and attributes are masked with it
-  - 61 free-text columns emptied, 24 label and attribute columns masked
+    and attributes are anonymized with it
+  - 61 free-text columns emptied, 24 label and attribute columns anonymized
   About 31 minutes, from the dry run R-000001. It cannot be undone: run it on a restored copy
   only.
  ===============================================================================
