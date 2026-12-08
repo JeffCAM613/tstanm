@@ -1,6 +1,6 @@
 # OP Anonymization - User Guide
 
-**KTP Payment Factory - OP schema - version 0.5.0**
+**KTP Payment Factory - OP schema - version 0.5.1**
 
 This guide is for the person who runs the tool: what to prepare, what to type, what you will see,
 and how to know it worked. You do not need the internals for any of it; they are in the
@@ -113,6 +113,8 @@ only - never on a command line, never written down. The file is fully commented.
 | `MASK_TRANSACTION_BANK_DETAILS` | asked, Enter = `y` | The counterparty IBAN/RIB of transactions and imports (`histo_operation`, `import_operation`), and the account numbers of bank statements and payment files: emptied. `n` keeps them for troubleshooting |
 | `APPROVE_STRUCTURE_ONLY_ACCOUNTS` | `y` | A `w_compte_banque` structure node with no `compte_banque` row is a bank account. Set `n` only for a client where it is not |
 | `PARALLEL_DEGREE` | `4` | Parallelism for the large history tables; `1` disables it |
+| `BATCH_SIZE` | `auto` | A big table is changed in batches, each committed (section 6). `auto`: each batch sized as the run goes. A number: about that many rows a batch, still within the undo |
+| `BATCH_MIN_ROWS` | `100000` | Tables with fewer rows are changed in one statement each |
 | `CUSTOM_INVENTORY` | `inventory_op_custom.csv` | The site inventory file, in `config\` |
 | `FAIL_ON_MISSING_OBJECT` | `n` | `y` refuses to run while an inventory table or column is missing |
 
@@ -167,7 +169,7 @@ The run finds SQL\*Plus, reads the configuration, asks what it leaves blank, con
 OP, creates or updates `ANON_META`, installs the engine and loads the inventory. Each is one line:
 
 ```
- OP Anonymization 0.5.0                                                  dry run
+ OP Anonymization 0.5.1                                                  dry run
  -------------------------------------------------------------------------------
 
  Getting ready
@@ -188,7 +190,7 @@ OP, creates or updates `ANON_META`, installs the engine and loads the inventory.
  > Clear counterparty IBAN/RIB in transactions, and account numbers in bank statements and payment files? [Y/n]:
    Database           OPDB: connected as SYS and as OP (Oracle 19.21)
    Metadata           ANON_META on tablespace DATA, like OP: up to date (0:01)
-   Engine             version 0.5.0 (installed, 0:03)
+   Engine             version 0.5.1 (installed, 0:03)
    Inventory          576 items (560 shipped, 16 of this site): 429 in this database,
                       147 not here (they are skipped)
 
@@ -333,8 +335,35 @@ Then:
 ```
 
 The translations are recorded **before** anything in OP changes. Each table or column is then
-changed in its own transaction, and the triggers of OP are disabled for the work and enabled again
-at its end - also when it fails or is stopped.
+changed in its own transaction - a big table in batches, each committed (below) - and the triggers
+of OP are disabled for the work and enabled again at its end - also when it fails or is stopped.
+
+### Big tables: batches
+
+One statement over a big table holds all its undo until it ends. On a large history table that can
+be more than the undo tablespace holds (`ORA-30036`), and a failure then takes as long to roll back
+as the work took. So a table of `BATCH_MIN_ROWS` rows or more (default 100,000) is changed in
+batches of its blocks, each committed. With `BATCH_SIZE=auto` the run sizes them as it goes: the
+first at most 1,024 blocks, each next one up to four times the one before, and none above a quarter
+of the undo tablespace, half the smallest online redo log, or about a minute of work. The live line
+shows the batch:
+
+```
+         Identifiers            [###########.........]  58%   148 of 252 columns . histo_reglement.compte 45%, batch 12 of ~40 . 4,120,388 rows . 2:41 left
+```
+
+While the run works, the undo of the database keeps 60 seconds of history (`undo_retention`), so
+that each batch can reuse the undo of the batches before it. The run puts it back at its end,
+however it ends:
+
+```
+         undo: retention 60 s while the run works (it was 900 s; put back at the end)
+         ...
+         undo: retention back to 900 s
+```
+
+A batch the undo tablespace cannot hold after all is undone by Oracle and done again in batches a
+quarter as big. A smaller table is changed in one statement, as before.
 
 ### The verdict
 
@@ -386,9 +415,10 @@ It reads what the run and the verification recorded; it re-checks nothing.
 
 ### Ctrl+C
 
-`Ctrl+C` asks the run to stop **after the table or column it is working on**. The run completes that
-one, enables the triggers of OP again, and ends **STOPPED** (exit code 5). Every table or column done
-is complete; nothing is half done.
+`Ctrl+C` asks the run to stop **after the table or column it is working on** - in a big table,
+**after the batch it is working on**. The run completes that one, enables the triggers of OP again,
+and ends **STOPPED** (exit code 5). Every table or column done is complete; one stopped between two
+batches keeps what its batches changed, and the next run finishes it.
 
 On Linux, `kill -INT <pid>` - or `kill <pid>` - from another terminal does the same as Ctrl+C: for a
 run started in the background, for example (section 12).
@@ -413,8 +443,8 @@ has got. A run that must not depend on the connection at all is better started i
 
 **It is safe to run again.** Fix the cause and run the same command: no restore, no flag. The
 translations recorded so far are kept, so every identity gets the same replacement as before, and
-what is already done is found done. A run after a stop or a failure therefore converges on the same
-result as one that never stopped. It takes about as long as the first, because every table is read
+what is already done is found done - the batches of a big table too. A run after a stop or a failure
+therefore converges on the same result as one that never stopped. It takes about as long as the first, because every table is read
 again.
 
 ### When you must NOT simply run again
@@ -452,6 +482,8 @@ DROP USER atrace CASCADE;
 | `Data not anonymized before - NOT MET` | This copy was anonymized before | Import the raw data again |
 | `Replacements fit their columns - NOT MET` | A column cannot hold a generated value: too narrow, or not text | Correct the rule of the column named, or leave it out of the inventory |
 | `ORA-20023 anon_inventory is held by another session` | A previous session still holds it | `tests\manual\check_locks.sql` as SYS names the holder |
+| `ORA-30036: unable to extend segment ... in undo tablespace` | Even a batch of 8 blocks found no room in the undo: other sessions hold most of it, or a big `BATCH_SIZE` was set | Let the other work end, or set `BATCH_SIZE=auto`; run again: it resumes |
+| `undo: not put back (...)` | The undo retention could not be put back at the end | Run `op\sql\run\tune.sql OFF <run id>` (`op/sql/run/tune.sql` on Linux) as SYS once no run works, as the screen says |
 | Much slower than expected | Usually stale statistics on a `histo_*` table, or `PARALLEL_DEGREE=1` | The duration of each step is in `report.html` |
 
 ---
@@ -526,7 +558,7 @@ bash 4.2 or later, awk and the usual system commands: nothing to install beyond 
 ### Unpacking
 
 ```bash
-unzip Anonymization_0.5.0.zip
+unzip Anonymization_0.5.1.zip
 cd Anonymization
 op/run_op_anonymization.sh --help
 ```

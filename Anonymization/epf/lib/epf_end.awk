@@ -122,13 +122,16 @@ function show_work_table(dry,   head, i) {
 }
 
 # One part: its tables, its rows (or values) and its time; how it ended when
-# it was not done here.
+# it was not done here. A part that stopped or failed between two batches
+# keeps what they committed (its rows, "kept"): a new run finishes it.
 function work_row(k, dry,   s, rows, time, color, line) {
     s = P_STATUS[k]
     rows = fmt_count(P_ROWS[k]); time = fmt_clock(P_MS[k] / 1000); color = ""
     if (s == "SKIPPED") { rows = "done by " P_BY[k]; time = "-"; color = "DarkGray" }
     else if (s == "BLOCK") { rows = dry ? "would refuse" : "refused"; color = "Red" }
+    else if (P_KEPT[k] && !dry) { rows = (s == "BEGUN") ? "batches kept" : rows " kept"; color = (s == "STOPPED") ? "Yellow" : "Red" }
     else if (s == "ERROR" || s == "BEGUN") { rows = dry ? "FAILED" : "FAILED, undone"; color = "Red" }
+    else if (s == "STOPPED") { rows = "stopped"; color = "Yellow" }
     else if (s != "DONE") { rows = "not run"; time = "-"; color = "DarkGray" }
     line = "   " pad_right(PART_NAME[k], 30) pad_left(fmt_count(P_TABLES[k]), 7) pad_left(rows, 18)
     if (!dry) line = line pad_left(time, 9)
@@ -280,8 +283,9 @@ function show_refused_end(   i, n, unmet, why, first, label) {
     out("           Then " LAUNCHER " " OPTION "dryrun", "")
 }
 
-# A run that failed: how far it got, that the part under way was undone and
-# the triggers of OPPAYMENTS enabled again, and that a new run resumes.
+# A run that failed: how far it got, that the part under way was undone - or
+# keeps what its batches committed - and the triggers of OPPAYMENTS enabled
+# again, and that a new run resumes.
 function show_failed_end(   worked, i, n, seen) {
     worked = (FIG_ROWS > 0 && !DRY)
     rule("Red")
@@ -290,8 +294,12 @@ function show_failed_end(   worked, i, n, seen) {
         else wrapped("  FAILED   ", "Nothing in OPPAYMENTS was changed.", "Red")
     } else if (DRY) {
         wrapped("  FAILED   ", "The count could not run to its end. Nothing was changed.", "Red")
+    } else if (worked && PARTS_KEPT > 0) {
+        wrapped("  FAILED   ", fmt_plural(FIG_ROWS, "row") " were changed before it failed. The parts before it are complete, and the part under way keeps what its batches committed: a new run finishes it. " triggers_words(), "Red")
     } else if (worked) {
         wrapped("  FAILED   ", fmt_plural(FIG_ROWS, "row") " were changed before it failed. Each part is its own transaction: the part under way was undone, the parts before it are complete. " triggers_words(), "Red")
+    } else if (PARTS_KEPT > 0) {
+        wrapped("  FAILED   ", "The part under way keeps what its batches committed: a new run finishes it. " triggers_words(), "Red")
     } else {
         wrapped("  FAILED   ", "Nothing in OPPAYMENTS was changed: the part under way was undone. " triggers_words(), "Red")
     }
@@ -303,12 +311,12 @@ function show_failed_end(   worked, i, n, seen) {
         n++
         wrapped("   - ", ERRORS[i], "Red")
     }
-    if (PARTS_DONE > 0 || PARTS_SKIPPED > 0) {
+    if (PARTS_DONE > 0 || PARTS_SKIPPED > 0 || PARTS_KEPT > 0) {
         out("", "")
         show_work_table(DRY)
     }
     out("", "")
-    wrapped("  Next     ", "report.txt has the full output. Once the cause is removed, the same command resumes from the first part not done.", "")
+    wrapped("  Next     ", "report.txt has the full output. Once the cause is removed, the same command resumes from the first part not done" (PARTS_KEPT > 0 ? ", after the batches it kept." : "."), "")
 }
 
 function show_stopped_end() {
@@ -316,10 +324,10 @@ function show_stopped_end() {
     if (DRY || FIG_ROWS == 0) {
         wrapped("  STOPPED   ", "On request. Nothing was changed.", "Yellow")
     } else {
-        wrapped("  STOPPED   ", "On request, after " fmt_plural(FIG_ROWS, "row") " were changed. Every part done is complete. " triggers_words(), "Yellow")
+        wrapped("  STOPPED   ", "On request, after " fmt_plural(FIG_ROWS, "row") " were changed. Every part done is complete" (PARTS_KEPT > 0 ? ", and the part under way keeps what its batches committed: the same command finishes it" : "") ". " triggers_words(), "Yellow")
     }
     rule("Yellow")
-    if (!DRY && PARTS_DONE > 0) show_work_table(0)
-    if (!DRY && PARTS_DONE > 0) out("", "")
-    wrapped("  Next     ", "the same command resumes from the first part not done: " LAUNCHER, "")
+    if (!DRY && (PARTS_DONE > 0 || PARTS_KEPT > 0)) show_work_table(0)
+    if (!DRY && (PARTS_DONE > 0 || PARTS_KEPT > 0)) out("", "")
+    wrapped("  Next     ", "the same command resumes from the first part not done" (PARTS_KEPT > 0 ? ", after its last batch" : "") ": " LAUNCHER, "")
 }

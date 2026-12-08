@@ -17,7 +17,8 @@
 # The nine parts of the work, in the order the engine does them, as the live
 # lines show them, what each one does, and what each has done so far (K_...:
 # by part; K_OBJ: the tables worked on; K_BY: the earlier run that did a part
-# skipped).
+# skipped; K_KEEPS: 1 when a part that stopped or failed keeps what its
+# batches committed, K_KEPT the rows they changed in this run).
 KINDS=(A3 CODES BIC REFS KEYVALUE NULLOUT LABELS TEXT CONFIG)
 declare -A K_NAME=([A3]='Account numbers' [CODES]='Party, account codes' [BIC]='Bank identifiers (BIC)'
                    [REFS]='References' [KEYVALUE]='Key/value fields' [NULLOUT]='Free text' [LABELS]='Labels'
@@ -31,7 +32,7 @@ declare -A K_WHAT=([A3]='synthetic numbers and IBANs; hashes refreshed'
                    [LABELS]='a prefix and the row key, or random digits'
                    [TEXT]='codes in conditions replaced; user names'
                    [CONFIG]='made inert; passwords reset; hashes refreshed')
-declare -A K_SEEN K_SHOWN K_DONE K_TOTAL K_ROWS K_MS K_PPM K_OBJECTS K_OBJ K_BY
+declare -A K_SEEN K_SHOWN K_DONE K_TOTAL K_ROWS K_MS K_PPM K_OBJECTS K_OBJ K_BY K_KEEPS K_KEPT
 
 # What the last look at the run saw (poll.sql).
 declare -A P_VERIFY
@@ -288,7 +289,7 @@ start_flow() {
     done
     for k in "${KINDS[@]}"; do
         K_SEEN[$k]=0; K_SHOWN[$k]=0; K_DONE[$k]=0; K_TOTAL[$k]=0; K_ROWS[$k]=0; K_MS[$k]=0
-        K_PPM[$k]=0; K_OBJECTS[$k]=0; K_BY[$k]=''
+        K_PPM[$k]=0; K_OBJECTS[$k]=0; K_BY[$k]=''; K_KEEPS[$k]=0; K_KEPT[$k]=0
     done
     K_OBJ=()
     FLOW_ON=1
@@ -432,7 +433,7 @@ add_flow_step() {   # ID PHASE STATUS ROWS X MS RULE OBJECT MESSAGE
         return 0
     fi
     if [ "$phase" = SLICE ]; then
-        add_slice_step "$object" "$status" "$rows" "$ms" "$message"
+        add_slice_step "$object" "$status" "$rows" "$ms" "$message" "$7"
         return 0
     fi
     kind_key key "$phase"
@@ -458,8 +459,10 @@ add_flow_step() {   # ID PHASE STATUS ROWS X MS RULE OBJECT MESSAGE
 
 # A part of the work as the engine marks it (its SLICE rows): begun, with the
 # number of its tables; done, with its time - its line is shown at once;
-# skipped, done by an earlier run; refused by its own checks; failed.
-add_slice_step() {   # PART STATUS TABLES MS MESSAGE
+# skipped, done by an earlier run; refused by its own checks; stopped between
+# two batches or failed, with the rows its committed batches changed (KEPT:
+# they stay, a new run finishes the part).
+add_slice_step() {   # PART STATUS ROWS MS MESSAGE RULE
     local key
     kind_key key "$1"
     [ -z "$key" ] && return 0
@@ -476,7 +479,12 @@ add_slice_step() {   # PART STATUS TABLES MS MESSAGE
             (( K_SHOWN[$key] )) || show_kind_line "$key" skipped ;;
         BLOCK)
             (( K_SHOWN[$key] )) || show_kind_line "$key" refused ;;
+        STOPPED)
+            K_KEEPS[$key]=1; to_int "K_KEPT[$key]" "$3"
+            (( K_SHOWN[$key] )) || show_kind_line "$key" stopped ;;
         ERROR)
+            [ "${6:-}" = KEPT ] && K_KEEPS[$key]=1
+            to_int "K_KEPT[$key]" "$3"
             (( K_SHOWN[$key] )) || show_kind_line "$key" FAILED ;;
     esac
 }
@@ -502,7 +510,7 @@ show_ended_kinds() {
 # The final line of a part: done, with its tables, rows and time; skipped,
 # done by an earlier run; refused; or how far it got when the run stopped or
 # failed during it - in a run, a part that did not end is undone, for it is
-# one transaction.
+# one transaction, but for the batches it committed (K_KEEPS): they stay.
 show_kind_line() {   # KIND STATE
     local k=$1 state=$2 count head bar line items rows clock reached color of word=rows
     K_SHOWN[$k]=1
@@ -540,6 +548,10 @@ show_kind_line() {   # KIND STATE
         fmt_count rows "${K_ROWS[$k]}"
         printf -v line '%s%s %3d%%   %s after %s of %s tables . %s values' "$head" "$bar" $((K_PPM[$k] / 10000)) "$state" \
                "$items" "$of" "$rows"
+    elif (( K_KEEPS[$k] )); then
+        fmt_count rows "${K_KEPT[$k]}"
+        printf -v line '%s%s %3d%%   %s after %s of %s tables: %s rows kept, a new run finishes the part' "$head" "$bar" \
+               $((K_PPM[$k] / 10000)) "$state" "$items" "$of" "$rows"
     else
         printf -v line '%s%s %3d%%   %s after %s of %s tables: the part is undone' "$head" "$bar" $((K_PPM[$k] / 10000)) \
                "$state" "$items" "$of"
@@ -610,7 +622,7 @@ stage_words() {   # VAR poll|none
 # the kind of work in progress. Without a terminal it is written as a line
 # once a minute.
 show_flow_status() {   # poll|none
-    local text='' key longpct ppm part bar reached total count clock words left
+    local text='' key longpct ppm part bar reached total count clock words left rows about
     (( FLOW_ON && FLOW_OPEN )) || return 0
     if (( F_HEADER[FLOW_N - 1] )); then
         if [ "$1" != poll ] || (( ! P_HAS_PROGRESS )); then
@@ -659,8 +671,18 @@ show_flow_status() {   # poll|none
             text+=" . $P_OBJECT"
             (( longpct >= 0 )) && text+=" $longpct%"
         fi
-        if (( K_ROWS[$key] > 0 )); then
-            fmt_count count "${K_ROWS[$key]}"
+        # A big table changed in batches (or its hashes by pages): the batch
+        # under way, and the rows its batches have committed with the rows
+        # logged.
+        rows=${K_ROWS[$key]}
+        if (( P_HAS_BATCH )); then
+            fmt_count count "$P_BATCH"
+            fmt_count about "$P_BATCH_ABOUT"
+            text+=", batch $count of ~$about"
+            rows=$((rows + P_BATCH_ROWS))
+        fi
+        if (( rows > 0 )); then
+            fmt_count count "$rows"
             if (( RUN_DRY )); then text+=" . $count values"; else text+=" . $count rows"; fi
         fi
         if (( ppm >= 30000 && P_INPHASE >= 15 )); then

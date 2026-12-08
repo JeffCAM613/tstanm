@@ -166,7 +166,7 @@ function read_results(file,   line, tag, p, f, n, i, k) {
     TRIGGERS = 0; TRIG_DISABLED = 0; TRIG_ENABLED = 0
     for (i = 1; i <= PART_N; i++) {
         k = PARTS[i]
-        P_STATUS[k] = ""; P_TABLES[k] = 0; P_ROWS[k] = 0; P_MS[k] = 0; P_BY[k] = ""; P_MSG[k] = ""
+        P_STATUS[k] = ""; P_TABLES[k] = 0; P_ROWS[k] = 0; P_MS[k] = 0; P_BY[k] = ""; P_MSG[k] = ""; P_KEPT[k] = 0
     }
     if (file == "") return
     while ((getline line < file) > 0) {
@@ -184,11 +184,13 @@ function read_results(file,   line, tag, p, f, n, i, k) {
         } else if (tag == "ANON_R_CONFIG") {
             TX_KEPT = (line ~ /"mask_transaction_bank_details"[[:space:]]*:[[:space:]]*"N"/)
         } else if (tag == "ANON_R_SLICE") {
-            n = split_fields(line, f, 8)
+            n = split_fields(line, f, 9)
             k = f[1]
             if (!(k in P_STATUS)) continue
             P_STATUS[k] = f[2]; P_TABLES[k] = to_number(f[3]); P_ROWS[k] = to_number(f[4]); P_MS[k] = to_number(f[5])
             P_BY[k] = f[6]; P_MSG[k] = (n >= 8) ? f[7] : ""
+            # A part that stopped or failed between two batches: what they committed stays.
+            P_KEPT[k] = (n >= 9 && f[8] == "Y")
         } else if (tag == "ANON_R_TABLES") {
             split_fields(line, f, 0)
             TABLES_CHANGED = to_number(f[1])
@@ -232,7 +234,8 @@ function read_results(file,   line, tag, p, f, n, i, k) {
 # The figures of a run, from its results: the rows changed - or the values a
 # dry run would change - and the tables (FIG_ROWS, FIG_TABLES); the parts by
 # how they ended (PARTS_DONE, PARTS_SKIPPED and the runs that had done them,
-# SKIPPED_BY, PARTS_REFUSED, PARTS_FAILED, PARTS_NOT_RUN); what was left for
+# SKIPPED_BY, PARTS_REFUSED, PARTS_STOPPED, PARTS_FAILED, PARTS_NOT_RUN) and
+# those that keep what their batches committed (PARTS_KEPT); what was left for
 # review (REVIEW_N steps REVIEW_STEP[], REVIEW_ROWS, REVIEW_COLUMNS); what the
 # verification found (V_FAILED checks, V_REVIEW checks holding V_REVIEW_ROWS
 # values); what is not in this database (NOT_HERE, TABLES_NOT_HERE,
@@ -240,7 +243,8 @@ function read_results(file,   line, tag, p, f, n, i, k) {
 # expected to end with (EXPECTED).
 function compute_figures(   i, k, s, col, reviewCols, notHereTables, bySeen) {
     FIG_ROWS = 0; FIG_TABLES = TABLES_CHANGED
-    PARTS_DONE = 0; PARTS_SKIPPED = 0; PARTS_REFUSED = 0; PARTS_FAILED = 0; PARTS_NOT_RUN = 0; SKIPPED_BY = ""
+    PARTS_DONE = 0; PARTS_SKIPPED = 0; PARTS_REFUSED = 0; PARTS_STOPPED = 0; PARTS_FAILED = 0; PARTS_NOT_RUN = 0; SKIPPED_BY = ""
+    PARTS_KEPT = 0
     for (i = 1; i <= PART_N; i++) {
         k = PARTS[i]
         FIG_ROWS += P_ROWS[k]
@@ -254,8 +258,10 @@ function compute_figures(   i, k, s, col, reviewCols, notHereTables, bySeen) {
             }
         }
         else if (s == "BLOCK") PARTS_REFUSED++
+        else if (s == "STOPPED") PARTS_STOPPED++
         else if (s == "ERROR" || s == "BEGUN") PARTS_FAILED++
         else PARTS_NOT_RUN++
+        if (P_KEPT[k]) PARTS_KEPT++
     }
     # A REVIEW column that holds values: its REVIEW_CHECK step, with the
     # values in its rows.

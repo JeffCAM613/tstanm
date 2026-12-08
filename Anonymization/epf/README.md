@@ -30,7 +30,9 @@ the run asks for the database and the SYS password. The keys are:
 - `SYS_PASSWORD`: leave it blank, and it is asked for (`ANON_SYS_PASSWORD` with `--auto`);
 - `TABLESPACE_DATA`, `TABLESPACE_INDEX`: leave them blank, and the tool uses those of OPPAYMENTS
   (where most of its tables are, and where most of its indexes are);
-- `MASK_TRANSACTION_BANK_DETAILS`, `EPF_CUSTOM_INVENTORY`.
+- `MASK_TRANSACTION_BANK_DETAILS`, `EPF_CUSTOM_INVENTORY`;
+- `BATCH_SIZE` (`auto`), `BATCH_MIN_ROWS` (`100000`): the batches of a big table, as for OP
+  (below).
 
 The template explains each key. The tool logs in as SYS with its password, on the database host
 or from another one.
@@ -60,7 +62,17 @@ epf\run_epf_anonymization.bat /help
 
 - **Nine parts, in order:** account numbers, party and account codes, bank identifiers (BIC),
   references, key/value fields, free text, labels, codes in text and users, settings and hashes.
-  Each part is one transaction. A new run resumes from the first part not done.
+  A part on small tables is one transaction. A new run resumes from the first part not done.
+- **Big tables, in batches:** a statement over a table of `BATCH_MIN_ROWS` rows or more (default
+  100,000) runs batch by batch over the table's blocks, each committed, sized as OP sizes its own:
+  the first at most 1,024 blocks, each next one up to four times the one before, none above a
+  quarter of the undo tablespace, half the smallest online redo log or about a minute
+  (`BATCH_SIZE=auto`; a number: about that many rows a batch). The hashes of such a table are
+  refreshed by pages of 500 rows, each committed too. Each batch records where it ended
+  (`anon_meta.epf_batch`, in the same transaction): a run that stopped or failed during a part
+  keeps what its batches committed, and the next run goes on from the last one - no row is
+  changed twice. A part that completes deletes its places. The live line shows the batch
+  (`payment, batch 12 of ~40`).
 - **Checks:** 21 checks run before any change. When a required check is not met, the run is
   refused and nothing is changed. Among them:
   - *Payment hash as stored:* the run writes the payment hash with a copy of the formula of
@@ -85,9 +97,12 @@ epf\run_epf_anonymization.bat /help
   `oppayments.epf_anon_payment_bulk` where the indexes of PAYMENT are, and drops it at the end.
   An index the copy already has is used and left alone. A run that cannot build it does not
   start, and changes nothing. `--no-tune` leaves the redo, the undo and the indexes as they are.
-- **Ctrl+C:** asks for a stop. The part under way finishes, the triggers are enabled again, and
-  the run ends with exit code 5. A part is one transaction: it cannot be stopped half way, and
-  on a large copy one part can take long.
+- **Ctrl+C:** asks for a stop. The part under way finishes - in a big table, the batch under way
+  does - the triggers are enabled again, and the run ends with exit code 5. A part stopped
+  between two batches keeps them ("N rows kept, a new run finishes the part"); the next run
+  finishes it. Run it with the same `MASK_TRANSACTION_BANK_DETAILS` and inventory: a part whose
+  values cannot be told from originals (account numbers, random labels, scrambled clearing
+  codes) refuses to go on under other settings (ORA-20859), so that no value is changed twice.
 - **A long run:** on the database host, start it in `tmux` or `screen`. A closed terminal or a
   dropped SSH connection does not stop a run: it goes on to its end without its screen, and its
   folder says how far it got (`console.log`). On Windows, keep its window open to the end:
@@ -104,7 +119,7 @@ epf\run_epf_anonymization.bat /help
 | 2 | FAIL: client data is still present, or a hash is stale |
 | 3 | REVIEW REQUIRED: text columns with no rule, or values left for review |
 | 4 | INCOMPLETE: the bank details of the payments were kept |
-| 5 | Stopped with Ctrl+C |
+| 5 | Stopped with Ctrl+C (between two parts, or two batches of a big table) |
 
 Every run, dry runs included, leaves a folder `epf/logs/<date>_<time>_E-<run>/`
 (`epf\logs\...` on Windows). It holds `report.html`, `report.txt`, `verify.txt`, `console.log`,

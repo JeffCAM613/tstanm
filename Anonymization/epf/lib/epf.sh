@@ -254,7 +254,9 @@ EPF Anonymization
   get synthetic ones, references a replacement of the same shape, free text
   and bank details are emptied, labels and user names anonymized, settings
   made inert. What is covered is listed in config/inventory_epf.csv. The
-  work is done in nine parts, each one a transaction of its own.
+  work is done in nine parts, each one a transaction of its own; a big table
+  is changed in batches, each committed (BATCH_SIZE, BATCH_MIN_ROWS of
+  config/anonymization_epf.ini).
 
 Usage
   run_epf_anonymization.sh
@@ -314,8 +316,9 @@ Every run, dry runs included, leaves a folder in epf/logs:
   inventory.sql  the inventory as it was loaded
 
 Ctrl+C - or kill -INT <pid> from another terminal - asks the run to stop
-once the part it works on is done; it enables the triggers of OPPAYMENTS
-again and ends. A new run resumes from the first part not done.
+once the part it works on is done, or between two batches of a big table
+(they stay committed); it enables the triggers of OPPAYMENTS again and ends.
+A new run resumes from the first part not done, after its last batch.
 If the terminal closes, the run goes on to its end and leaves its folder.
 
 Exit codes
@@ -1077,7 +1080,7 @@ check_stop() {
     while (( PENDING_STOP > 0 )); do
         PENDING_STOP=$((PENDING_STOP - 1))
         if (( STOP_ASKED )); then
-            write_out ' Stop already asked for: the run stops once the part it works on is done.' Yellow
+            write_out ' Stop already asked for: the run stops once the part or batch it works on is done.' Yellow
         else
             STOP_ASKED=1
             request_stop
@@ -1180,7 +1183,7 @@ request_stop() {
     if (( RUN_DRY )); then
         write_out ' Ctrl+C: the dry run stops once the part it counts is done.' Yellow
     else
-        write_out ' Ctrl+C: the run stops once the part it works on is done, then enables the triggers of OPPAYMENTS again.' Yellow
+        write_out ' Ctrl+C: the run stops once the part or batch it works on is done, then enables the triggers of OPPAYMENTS again.' Yellow
     fi
     if (( MONITOR < 0 )); then
         write_out " The monitor session is not available: run epf/sql/run/stop.sql $RUN_ID as SYS to stop it." Yellow
@@ -1209,7 +1212,7 @@ update_live_view() {   # [RUN|VERIFY]
         show_flow_status none
         return
     fi
-    P_HAS_PROGRESS=0; P_HAS_LONGOP=0; P_VERIFY=()
+    P_HAS_PROGRESS=0; P_HAS_LONGOP=0; P_HAS_BATCH=0; P_VERIFY=()
     # poll.sql returns 500 rows of the log at most: read on until it is
     # caught up.
     POLL_STEPS=500
@@ -1284,6 +1287,15 @@ read_poll_lines() {   # LINES...
                 P_HAS_LONGOP=1
                 to_int P_PCT "${f[1]}"
             fi
+        elif [[ $line == 'ANON_BATCH|'* ]]; then
+            # A big table changed in batches (or its hashes by pages): the
+            # batch under way, about how many, and the rows they have changed
+            # so far (not logged yet).
+            split_fields f "$line" 4
+            if (( ${#f[@]} == 4 )); then
+                P_HAS_BATCH=1
+                to_int P_BATCH "${f[1]}"; to_int P_BATCH_ABOUT "${f[2]}"; to_int P_BATCH_ROWS "${f[3]}"
+            fi
         elif [[ $line == 'ANON_VERIFY|'* ]]; then
             split_fields f "$line" 0
             (( ${#f[@]} >= 3 )) && to_int "P_VERIFY[${f[1]}]" "${f[2]}"
@@ -1330,8 +1342,8 @@ write_manifest() {   # STATUS VERDICT EXIT_CODE
     (( RUN_TUNE_ON )) || tune=n
     m+=("run=$label" "mode=$RUN_MODE" "written_at=$stamp" "tool_version=$RUN_VERSION" "database=$RUN_DATABASE" "connect=$RUN_TNS")
     m+=("tablespace_data=${SET[TABLESPACE_DATA]:-}" "tablespace_index=${SET[TABLESPACE_INDEX]:-}")
-    for key in MASK_TRANSACTION_BANK_DETAILS EPF_CUSTOM_INVENTORY; do
-        m+=("${key,,}=${SET[$key]}")
+    for key in MASK_TRANSACTION_BANK_DETAILS BATCH_SIZE BATCH_MIN_ROWS EPF_CUSTOM_INVENTORY; do
+        m+=("${key,,}=${SET[$key]:-}")
     done
     m+=("tune=$tune")
     m+=("inventory_items=$INV_ITEMS" "inventory_shipped=$INV_SHIPPED" "inventory_site=$INV_SITE" "inventory_here=$INV_HERE")
@@ -1417,6 +1429,24 @@ get_settings() {
     if [[ ${SET[EPF_CUSTOM_INVENTORY]} == *[\\/:]* ]]; then
         exit_tool $EXIT_ERROR "EPF_CUSTOM_INVENTORY names a file in config/, not a path: \"${SET[EPF_CUSTOM_INVENTORY]}\"."
     fi
+    # Big tables are changed in batches (30_install_engine.sql, set_batches):
+    # BATCH_SIZE the rows a batch reads (auto: sized as they go), for a table
+    # of BATCH_MIN_ROWS rows or more.
+    test_given BATCH_SIZE || SET[BATCH_SIZE]=auto
+    test_given BATCH_MIN_ROWS || SET[BATCH_MIN_ROWS]=100000
+    trim value "${SET[BATCH_SIZE]}"
+    if [[ ${value^^} == AUTO || $value =~ ^0{1,12}$ ]]; then
+        SET[BATCH_SIZE]=auto
+    elif [[ $value =~ ^[0-9]{1,12}$ ]]; then
+        SET[BATCH_SIZE]=$((10#$value))
+    else
+        exit_tool $EXIT_ERROR "BATCH_SIZE must be auto (or blank) or a whole number of rows, not \"${SET[BATCH_SIZE]}\"."
+    fi
+    trim value "${SET[BATCH_MIN_ROWS]}"
+    if ! [[ $value =~ ^[0-9]{1,12}$ ]]; then
+        exit_tool $EXIT_ERROR "BATCH_MIN_ROWS must be a whole number of rows, not \"${SET[BATCH_MIN_ROWS]}\"."
+    fi
+    SET[BATCH_MIN_ROWS]=$((10#$value))
     RUN_TUNE_ON=1
     (( CLI_NO_TUNE )) && RUN_TUNE_ON=0
 }
@@ -2014,10 +2044,10 @@ invoke_run_steps() {
 
     # 3. The work.
     start_flow_step APPLY
-    (( STOP_KEYS )) && write_flow_note 'Ctrl+C stops safely once the part it works on is done.' DarkGray
+    (( STOP_KEYS )) && write_flow_note 'Ctrl+C stops safely once the part or batch it works on is done.' DarkGray
     RUN_WORKING=1
     RUN_WORKED=1
-    script_line cmd "$RUN_SQL_DIR/apply.sql"
+    script_line cmd "$RUN_SQL_DIR/apply.sql" "${SET[BATCH_SIZE]}" "${SET[BATCH_MIN_ROWS]}"
     invoke_worker "$cmd"
     lines=("${OUT[@]}")
     RUN_WORKING=0

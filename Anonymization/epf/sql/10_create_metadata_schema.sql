@@ -249,14 +249,24 @@ BEGIN
          USING INDEX TABLESPACE ' || c_tbs_index || '
    ) TABLESPACE ' || c_tbs_data);
 
+   -- E2c's two tables of the session, kept over the commits of its batches
+   -- (0.9.1): emptied at every commit before, they would lose their rows at the
+   -- first batch. One made before is made again.
+   FOR g IN (SELECT table_name FROM dba_tables
+              WHERE owner = c_meta_owner AND table_name IN ('EPF_REF_SOURCE', 'EPF_OP_NUMBERS')
+                AND temporary = 'Y' AND duration = 'SYS$TRANSACTION') LOOP
+      EXECUTE IMMEDIATE 'DROP TABLE ' || c_meta_owner || '.' || g.table_name;
+      DBMS_OUTPUT.PUT_LINE('  dropped ' || LOWER(c_meta_owner || '.' || g.table_name) || ': made again, kept over commits');
+   END LOOP;
+
    -- E2c: the distinct originals of one reference domain with their source hash,
-   -- visible only to the session and emptied at every commit or rollback.
+   -- visible only to the session; emptied by E2c itself, kept over commits.
    ensure_table('EPF_REF_SOURCE', 'CREATE GLOBAL TEMPORARY TABLE ' || c_meta_owner || '.epf_ref_source (
       src_value VARCHAR2(4000) NOT NULL,
       source_hash RAW(32) NOT NULL,
       keep_flag NUMBER(1) NOT NULL,
       state NUMBER(1) DEFAULT 0 NOT NULL
-   ) ON COMMIT DELETE ROWS');
+   ) ON COMMIT PRESERVE ROWS');
 
    -- E2c: the OP operation numbers (histo_operation.num_operation, histo_reglement.op_finance),
    -- loaded once per run so that "is this an OP number" is a primary-key probe even on a copy
@@ -264,7 +274,7 @@ BEGIN
    ensure_table('EPF_OP_NUMBERS', 'CREATE GLOBAL TEMPORARY TABLE ' || c_meta_owner || '.epf_op_numbers (
       num NUMBER NOT NULL,
       CONSTRAINT pk_epf_op_numbers PRIMARY KEY (num)
-   ) ON COMMIT DELETE ROWS');
+   ) ON COMMIT PRESERVE ROWS');
 
    -- 0.9.0: the one-run shape (run/*.sql and run_epf_anonymization.sh).
    -- The bank-details answer of the run.
@@ -302,6 +312,58 @@ BEGIN
       object_started TIMESTAMP,
       phase_started TIMESTAMP,
       CONSTRAINT pk_epf_progress PRIMARY KEY (run_id)
+         USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+   -- 0.9.1: the statement a part runs in batches now, for the live view:
+   --   batch_no      the batch it works on (1, 2, ...)
+   --   batch_about   about how many batches the statement takes
+   --   batch_rows    the rows its batches have changed so far
+   --   batch_blocks  the blocks (or, for a hash, the rows) it reads in all
+   --   batch_done    those its committed batches have read
+   --   batch_started when its first batch began
+   --   batch_at      when the batch worked on now began
+   --   batch_object  what it changes: a table, or a table and a column
+   -- NULL while the part runs no statement in batches.
+   FOR c IN (SELECT 'BATCH_NO' col, 'NUMBER' typ FROM dual
+             UNION ALL SELECT 'BATCH_ABOUT', 'NUMBER' FROM dual
+             UNION ALL SELECT 'BATCH_ROWS', 'NUMBER' FROM dual
+             UNION ALL SELECT 'BATCH_BLOCKS', 'NUMBER' FROM dual
+             UNION ALL SELECT 'BATCH_DONE', 'NUMBER' FROM dual
+             UNION ALL SELECT 'BATCH_STARTED', 'TIMESTAMP' FROM dual
+             UNION ALL SELECT 'BATCH_AT', 'TIMESTAMP' FROM dual
+             UNION ALL SELECT 'BATCH_OBJECT', 'VARCHAR2(300)' FROM dual) LOOP
+      SELECT COUNT(*) INTO v_count FROM dba_tab_columns
+       WHERE owner = c_meta_owner AND table_name = 'EPF_PROGRESS' AND column_name = c.col;
+      IF v_count = 0 THEN
+         EXECUTE IMMEDIATE 'ALTER TABLE ' || c_meta_owner || '.epf_progress ADD (' || c.col || ' ' || c.typ || ')';
+         DBMS_OUTPUT.PUT_LINE('  migrated ' || LOWER(c_meta_owner) || '.epf_progress: ' || LOWER(c.col));
+      END IF;
+   END LOOP;
+
+   -- 0.9.1: how far each statement run in batches has got, written with each
+   -- batch in its own transaction: a run that stopped or failed during a part
+   -- leaves its committed batches, and the next run goes on after the last
+   -- one instead of changing those rows a second time (a RANDOM_DIGITS column,
+   -- a remittance text, cannot tell a changed value from an original).
+   --   batch_key  the part and its statement (LABELS|PAYMENT|...)
+   --   sql_hash   the statement: another statement starts again from the first block
+   --   state      PART (batches left) or DONE (the whole statement)
+   --   object_id, file_no, block_no   the last block done, in rowid order
+   --   last_id    for the hashes, the last primary key done
+   -- A part deletes its rows in the transaction that completes it.
+   ensure_table('EPF_BATCH', 'CREATE TABLE ' || c_meta_owner || '.epf_batch (
+      batch_key VARCHAR2(300) NOT NULL,
+      sql_hash VARCHAR2(64),
+      state VARCHAR2(10) NOT NULL,
+      object_id NUMBER,
+      file_no NUMBER,
+      block_no NUMBER,
+      last_id NUMBER,
+      rows_done NUMBER,
+      batches NUMBER,
+      run_id NUMBER,
+      updated_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+      CONSTRAINT pk_epf_batch PRIMARY KEY (batch_key)
          USING INDEX TABLESPACE ' || c_tbs_index || '
    ) TABLESPACE ' || c_tbs_data);
 
@@ -355,7 +417,8 @@ BEGIN
    ) TABLESPACE ' || c_tbs_data);
 
    -- The privileges the tool gave OPPAYMENTS on objects outside ANON_META that it
-   -- did not hold before (SYS.DBMS_CRYPTO; the OP tables of part 60): --cleanup
+   -- did not hold before (SYS.DBMS_CRYPTO, the views the batches are sized from;
+   -- the OP tables of part 60): --cleanup
    -- revokes these, with every privilege OPPAYMENTS holds on ANON_META.
    ensure_table('EPF_GRANT', 'CREATE TABLE ' || c_meta_owner || '.epf_grant (
       object_owner VARCHAR2(128) NOT NULL,
@@ -393,6 +456,7 @@ BEGIN
       EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' || c_meta_owner || '.epf_progress TO ' || c_epf_owner;
       EXECUTE IMMEDIATE 'GRANT SELECT ON ' || c_meta_owner || '.epf_item TO ' || c_epf_owner;
       EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE ON ' || c_meta_owner || '.epf_trigger_state TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' || c_meta_owner || '.epf_batch TO ' || c_epf_owner;
 
       SELECT COUNT(*) INTO v_count
         FROM dba_tables
@@ -431,6 +495,17 @@ BEGIN
    ELSE
       give('SYS', 'DBMS_CRYPTO', 'EXECUTE');
    END IF;
+
+   -- 0.9.1: what the batches of a big table are sized from - its extents, the
+   -- undo tablespace, the online logs, what a batch cost - read by the engine
+   -- (OPPAYMENTS, definer's rights: no role counts). --cleanup revokes them.
+   FOR v IN (SELECT 'DBA_EXTENTS' n FROM dual UNION ALL SELECT 'DBA_OBJECTS' FROM dual
+             UNION ALL SELECT 'DBA_DATA_FILES' FROM dual UNION ALL SELECT 'V_$PARAMETER' FROM dual
+             UNION ALL SELECT 'V_$LOG' FROM dual UNION ALL SELECT 'V_$TRANSACTION' FROM dual
+             UNION ALL SELECT 'V_$SESSION' FROM dual UNION ALL SELECT 'V_$MYSTAT' FROM dual
+             UNION ALL SELECT 'V_$STATNAME' FROM dual) LOOP
+      give('SYS', v.n, 'SELECT');
+   END LOOP;
 
    COMMIT;
    DBMS_OUTPUT.PUT_LINE('EPF metadata ready. OP metadata and OP tables were not changed.');

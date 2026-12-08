@@ -68,6 +68,9 @@ $script:StatusShown = $false
 $script:LastConsole = Get-Date
 $script:Utf8        = New-Object System.Text.UTF8Encoding($false)
 
+# The run, once it has begun (New-RunState).
+$script:Run         = $null
+
 # sqlplus and the processes started from it, ended on every way out.
 $script:SqlPlus     = $null
 $script:Children    = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
@@ -179,6 +182,8 @@ function Exit-Tool {
     if ($Message -ne '') {
         if ($Code -eq 0) { Write-Out (' ' + $Message) } else { Write-Out (' ' + $Message) 'Red' }
     }
+    # The undo of a run that set it, put back on this way out too.
+    if ($null -ne $script:Run) { try { Invoke-Untune $script:Run } catch { } }
     Stop-Children
     Disable-StopKey
     exit $Code
@@ -227,9 +232,10 @@ Every run, dry runs included, leaves a folder in op\logs:
   manifest.txt   the run in key=value lines
   inventory.sql  the inventory as it was loaded
 
-Ctrl+C asks the run to stop after the table or column it is working on; it
-enables the triggers of OP again and ends. A new run resumes from there with
-the same translations. Closing the window instead is not safe.
+Ctrl+C asks the run to stop after the table, column or batch it is working
+on (a big table is changed in batches, each committed); it enables the
+triggers of OP again and ends. A new run resumes from there with the same
+translations. Closing the window instead is not safe.
 
 Exit codes
   0  PASS - the run was verified complete; a dry run that completed
@@ -866,7 +872,7 @@ function Test-StopKey {
             $key = [Console]::ReadKey($true)
             if ($key.Key -eq [ConsoleKey]::C -and ($key.Modifiers -band [ConsoleModifiers]::Control)) {
                 if ($script:StopAsked) {
-                    Write-Out ' Stop already asked for: the run stops after the table or column it works on.' 'Yellow'
+                    Write-Out ' Stop already asked for: the run stops after the table, column or batch it works on.' 'Yellow'
                 } else {
                     $script:StopAsked = $true
                     Request-Stop
@@ -947,7 +953,7 @@ function Request-Stop {
         Write-Out ' Ctrl+C: stopping once the step under way ends. Nothing has been changed yet.' 'Yellow'
         return
     }
-    Write-Out ' Ctrl+C: the run stops after the table or column it works on, then enables the triggers of OP again.' 'Yellow'
+    Write-Out ' Ctrl+C: the run stops after the table, column or batch it works on, then enables the triggers of OP again.' 'Yellow'
     if ($null -eq $state.Monitor) {
         Write-Out (' The monitor session is not available: run op\sql\run\stop.sql ' + $state.RunId + ' as OP to stop it.') 'Yellow'
         return
@@ -977,7 +983,7 @@ function Update-LiveView {
         return
     }
     $monitor = $state.Monitor
-    $poll = [pscustomobject]@{ Progress = $null; LongOp = $null; Verify = @{} }
+    $poll = [pscustomobject]@{ Progress = $null; LongOp = $null; Batch = $null; Verify = @{} }
     # poll.sql returns 500 rows of the log at most: read on until it is
     # caught up.
     $batch = 500
@@ -1058,6 +1064,11 @@ function Read-PollLines {
         } elseif ($line.StartsWith('ANON_LONGOP|')) {
             $f = $line.Split([char[]]@('|'), 4)
             if ($f.Count -eq 4) { $Poll.LongOp = [pscustomobject]@{ Pct = (ConvertTo-Number $f[1]); Left = (ConvertTo-Number $f[2]); Operation = $f[3] } }
+        } elseif ($line.StartsWith('ANON_BATCH|')) {
+            # A big table changed in batches: the batch under way, about how
+            # many, and the rows they have changed so far (not logged yet).
+            $f = $line.Split([char[]]@('|'), 4)
+            if ($f.Count -eq 4) { $Poll.Batch = [pscustomobject]@{ No = (ConvertTo-Number $f[1]); About = (ConvertTo-Number $f[2]); Rows = (ConvertTo-Number $f[3]) } }
         } elseif ($line.StartsWith('ANON_VERIFY|')) {
             $f = $line.Split('|')
             if ($f.Count -ge 3) { $Poll.Verify[$f[1]] = ConvertTo-Number $f[2] }
@@ -1094,7 +1105,7 @@ function Write-Manifest {
     $m.Add('tablespace_data=' + $State.Settings['TABLESPACE_DATA'])
     $m.Add('tablespace_index=' + $State.Settings['TABLESPACE_INDEX'])
     foreach ($key in (Get-SwitchKeys)) { $m.Add($key.ToLowerInvariant() + '=' + $State.Settings[$key]) }
-    foreach ($key in @('MASK_BANK_ACCOUNT_DETAILS', 'MASK_TRANSACTION_BANK_DETAILS', 'APPROVE_STRUCTURE_ONLY_ACCOUNTS', 'PARALLEL_DEGREE', 'FAIL_ON_MISSING_OBJECT', 'CUSTOM_INVENTORY')) {
+    foreach ($key in @('MASK_BANK_ACCOUNT_DETAILS', 'MASK_TRANSACTION_BANK_DETAILS', 'APPROVE_STRUCTURE_ONLY_ACCOUNTS', 'PARALLEL_DEGREE', 'BATCH_SIZE', 'BATCH_MIN_ROWS', 'FAIL_ON_MISSING_OBJECT', 'CUSTOM_INVENTORY')) {
         $m.Add($key.ToLowerInvariant() + '=' + $State.Settings[$key])
     }
     $m.Add('inventory_items=' + $State.Inventory.Items)
@@ -1214,7 +1225,7 @@ function Get-Settings {
 
     # Settings with a default, never asked.
     $defaults = @{ 'APPROVE_STRUCTURE_ONLY_ACCOUNTS' = 'y'; 'PARALLEL_DEGREE' = '4'; 'FAIL_ON_MISSING_OBJECT' = 'n';
-                   'CUSTOM_INVENTORY' = 'inventory_op_custom.csv' }
+                   'CUSTOM_INVENTORY' = 'inventory_op_custom.csv'; 'BATCH_SIZE' = 'auto'; 'BATCH_MIN_ROWS' = '100000' }
     foreach ($key in $defaults.Keys) {
         if (-not (Test-Given $s $key)) { $s[$key] = $defaults[$key] }
     }
@@ -1227,6 +1238,22 @@ function Get-Settings {
     if (-not [int]::TryParse([string]$s['PARALLEL_DEGREE'], [ref]$parallel) -or $parallel -lt 1 -or $parallel -gt 32) {
         Exit-Tool $script:ExitError ('PARALLEL_DEGREE must be a whole number from 1 to 32, not "' + $s['PARALLEL_DEGREE'] + '".')
     }
+    # Big tables are changed in batches (30_install_engine.sql, set_batches):
+    # BATCH_SIZE the rows a batch reads (auto: sized as they go), for a table
+    # of BATCH_MIN_ROWS rows or more.
+    $value = ([string]$s['BATCH_SIZE']).Trim()
+    if ($value -eq 'auto' -or $value -match '^0{1,12}$') {
+        $s['BATCH_SIZE'] = 'auto'
+    } elseif ($value -match '^[0-9]{1,12}$') {
+        $s['BATCH_SIZE'] = [string][long]$value
+    } else {
+        Exit-Tool $script:ExitError ('BATCH_SIZE must be auto (or blank) or a whole number of rows, not "' + $s['BATCH_SIZE'] + '".')
+    }
+    $value = ([string]$s['BATCH_MIN_ROWS']).Trim()
+    if ($value -notmatch '^[0-9]{1,12}$') {
+        Exit-Tool $script:ExitError ('BATCH_MIN_ROWS must be a whole number of rows, not "' + $s['BATCH_MIN_ROWS'] + '".')
+    }
+    $s['BATCH_MIN_ROWS'] = [string][long]$value
     if ([string]$s['CUSTOM_INVENTORY'] -match '[\\/:]') {
         Exit-Tool $script:ExitError ('CUSTOM_INVENTORY names a file in config\, not a path: "' + $s['CUSTOM_INVENTORY'] + '".')
     }
@@ -1372,6 +1399,7 @@ function Invoke-Run {
 
     $script:Run = New-RunState $Settings $Version $dry $tns $sysTest.Database
     $state = $script:Run
+    $state.SysLogin = $logins['SYS'].Login
 
     # ANON_META, created or brought up to date (as SYS), on OP's tablespaces
     # unless the ini names others.
@@ -1521,6 +1549,8 @@ function Invoke-Run {
         $status = 'FAILED'
         if ($null -ne $state.Worker -and $state.Worker.Ended) { $status = Repair-Run $state 'FAILED' }
     }
+    # On a way out of the steps that has not put the undo back.
+    try { Invoke-Untune $state } catch { Write-Out (' The undo could not be put back: ' + $_.Exception.Message) 'Yellow' }
 
     # The figures of the run, read from what it recorded: in the monitor
     # session, or in a session of their own when the monitor is not there.
@@ -1642,22 +1672,87 @@ function Invoke-RunSteps {
     Write-Out ('         ' + (Format-Count $new) + ' new translations recorded')
     if ($script:StopAsked) { return (Stop-Run) }
 
+    # The undo made ready for the work, put back at its end.
+    Invoke-Tune $State
+    if ($script:StopAsked) { $status = Stop-Run; Invoke-Untune $State; return $status }
+
     # 3. The work.
     Start-FlowStep 'APPLY'
-    if ($script:StopKeys) { Write-FlowNote 'Ctrl+C stops safely after the table or column it works on. Do not close this window.' 'DarkGray' }
+    if ($script:StopKeys) { Write-FlowNote 'Ctrl+C stops safely after the table, column or batch it works on. Do not close this window.' 'DarkGray' }
     $State.Working = $true
-    $lines = Invoke-Worker @((Get-ScriptLine (Join-Path $script:RunSqlDir 'apply.sql')))
+    $lines = Invoke-Worker @((Get-ScriptLine (Join-Path $script:RunSqlDir 'apply.sql') @($State.Settings['BATCH_SIZE'], $State.Settings['BATCH_MIN_ROWS'])))
     $State.Working = $false
     Update-LiveView
     $result = Get-ScriptResult $lines
     Complete-Kinds $result.Status
     if ($State.Worker.Ended -and $result.Status -eq 'FAILED') {
         Complete-FlowStep 'FAILED'
-        return (Repair-Run $State 'FAILED')
+        $status = Repair-Run $State 'FAILED'
+        Invoke-Untune $State
+        return $status
     }
     Complete-FlowStep (Get-StepWord $result.Status)
     if ($result.Status -eq 'FAILED') { Write-FlowError $result.Message }
+    Invoke-Untune $State
     return $result.Status
+}
+
+# The undo of the database made ready for the work (run\tune.sql ON, as SYS,
+# in a session of its own): undo_retention 60 s while the run works, so that
+# its batches reuse the undo of the batches before them. Put back at its end
+# (Invoke-Untune). What cannot be done is said, and the run goes on with the
+# undo as it is.
+function Invoke-Tune {
+    param($State)
+    $result = Invoke-SqlScript $State.SysLogin 'tune' @((Get-ScriptLine (Join-Path $script:RunSqlDir 'tune.sql') @('ON', [string]$State.RunId)))
+    $State.Report.AddRange([string[]]@($result.Lines))
+    foreach ($line in $result.Lines) {
+        if (-not $line.StartsWith('ANON_TUNE|UNDO|')) { continue }
+        $f = $line.Split('|')
+        $why = 'no reason given'
+        if ($f.Count -gt 3 -and $f[3] -ne '') { $why = $f[3] }
+        if ($f[2] -eq 'SET') {
+            $State.Tuned = $true
+            $was = ''
+            if ($f.Count -gt 4) { $was = $f[4] }
+            Write-Out ('         undo: retention ' + $f[3] + ' s while the run works (it was ' + $was + ' s; put back at the end)')
+        } elseif ($f[2] -eq 'KEPT') {
+            Write-Out ('         undo: kept as it is (' + $why + ')')
+        } else {
+            Write-Out ('         undo: not changed (' + $why + '); the run goes on') 'Yellow'
+        }
+        return
+    }
+    $why = 'run\tune.sql gave no answer'
+    if ($null -ne $result.PSObject.Properties['Error'] -and [string]$result.Error -ne '') { $why = [string]$result.Error }
+    Write-Out ('         undo: not changed (' + $why + '); the run goes on') 'Yellow'
+}
+
+# The undo put back as it was before the run (run\tune.sql OFF, as SYS, in a
+# session of its own) once the work has ended, however it ended. Not while
+# the run still works in the database, its session here lost: tune.sql says
+# so, and the screen what to run once it has ended.
+function Invoke-Untune {
+    param($State)
+    if ($null -eq $State -or -not $State.Tuned) { return }
+    $State.Tuned = $false
+    $byHand = 'op\sql\run\tune.sql OFF ' + $State.RunId
+    $result = Invoke-SqlScript $State.SysLogin 'tune' @((Get-ScriptLine (Join-Path $script:RunSqlDir 'tune.sql') @('OFF', [string]$State.RunId)))
+    $State.Report.AddRange([string[]]@($result.Lines))
+    foreach ($line in $result.Lines) {
+        if ($line -match '^ANON_TUNE\|UNDO\|RESTORED\|([^|]*)') {
+            Write-Out ('         undo: retention back to ' + $Matches[1] + ' s')
+            return
+        } elseif ($line.StartsWith('ANON_TUNE|UNDO|NONE')) {
+            return
+        } elseif ($line -match '^ANON_TUNE\|UNDO\|(KEPT|FAILED)\|(.*)$') {
+            Write-Out ('         undo: not put back (' + $Matches[2] + '); run ' + $byHand + ' as SYS once no run works') 'Yellow'
+            return
+        }
+    }
+    $why = 'run\tune.sql gave no answer'
+    if ($null -ne $result.PSObject.Properties['Error'] -and [string]$result.Error -ne '') { $why = [string]$result.Error }
+    Write-Out ('         undo: not put back (' + $why + '); run ' + $byHand + ' as SYS') 'Yellow'
 }
 
 # A stop asked for between two steps, before the work began: the run ends

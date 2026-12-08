@@ -262,10 +262,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_labels AS
    END active;
 
    -- SQL expression and populated test of one column.
+   -- A row the UPDATE takes for another of its columns keeps its NULL labels NULL.
    FUNCTION value_sql(p_col IN t_col) RETURN VARCHAR2 IS
    BEGIN
       RETURN CASE p_col.kind
-                WHEN 'LABEL' THEN '''' || p_col.prefix || ''' || t.' || p_col.pk
+                WHEN 'LABEL' THEN 'CASE WHEN t.' || p_col.col || ' IS NOT NULL THEN ''' || p_col.prefix || ''' || t.' || p_col.pk || ' END'
                 ELSE c_epf_owner || '.epf_e2d_labels.random_digits(''' || p_col.tab || '.' || p_col.col || ''', t.' || p_col.col || ')' END;
    END value_sql;
 
@@ -333,23 +334,29 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_labels AS
       END LOOP;
    END count_columns;
 
+   -- The payment and bulk hashes the changes feed, by pages of 500 primary keys, each
+   -- committed on a big table (epf_anon_engine.page_done): a run stopped here goes on after the last page.
    PROCEDURE refresh_hashes(p_run_id IN NUMBER) IS
-      TYPE t_cursor IS REF CURSOR;
       TYPE t_ids IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
       TYPE t_hashes IS TABLE OF VARCHAR2(128) INDEX BY PLS_INTEGER;
-      v_cursor t_cursor;
+      c_first  CONSTANT NUMBER := -1E125;
       v_ids    t_ids;
       v_hashes t_hashes;
       v_char   VARCHAR2(32767);
       v_rows   NUMBER;
+      v_read   NUMBER;
+      v_last   NUMBER;
       v_start  PLS_INTEGER;
    BEGIN
       IF 'PAYMENT' MEMBER OF g_tables THEN
          v_start := DBMS_UTILITY.GET_TIME;
          v_rows := 0;
-         OPEN v_cursor FOR 'SELECT payment_id FROM ' || c_epf_owner || '.payment';
+         v_read := 0;
+         v_last := epf_anon_engine.page_from('LABELS|HASH|PAYMENT', 'PAYMENT');
          LOOP
-            FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+            EXECUTE IMMEDIATE 'SELECT payment_id FROM ' || c_epf_owner || '.payment WHERE payment_id > :1'
+                           || ' ORDER BY payment_id FETCH FIRST 500 ROWS ONLY'
+               BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
             EXIT WHEN v_ids.COUNT = 0;
             v_hashes.DELETE;
             FOR i IN 1 .. v_ids.COUNT LOOP
@@ -365,15 +372,21 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_labels AS
                UPDATE payment SET hashcode = v_hashes(i)
                 WHERE payment_id = v_ids(i) AND v_hashes(i) IS NOT NULL AND NVL(hashcode, CHR(0)) <> v_hashes(i);
             v_rows := v_rows + SQL%ROWCOUNT;
+            v_read := v_read + v_ids.COUNT;
+            v_last := v_ids(v_ids.COUNT);
+            epf_anon_engine.page_done('LABELS|HASH|PAYMENT', 'payment hashes', v_last, v_read, v_rows);
          END LOOP;
-         CLOSE v_cursor;
+         epf_anon_engine.page_end('LABELS|HASH|PAYMENT');
          log_step(p_run_id, 'LABEL_HASH', 'PAYMENT', 'OK', v_rows, seconds_since(v_start));
 
          v_start := DBMS_UTILITY.GET_TIME;
          v_rows := 0;
-         OPEN v_cursor FOR 'SELECT bulk_payment_id FROM ' || c_epf_owner || '.bulk_payment';
+         v_read := 0;
+         v_last := epf_anon_engine.page_from('LABELS|HASH|BULK_PAYMENT', 'BULK_PAYMENT');
          LOOP
-            FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+            EXECUTE IMMEDIATE 'SELECT bulk_payment_id FROM ' || c_epf_owner || '.bulk_payment WHERE bulk_payment_id > :1'
+                           || ' ORDER BY bulk_payment_id FETCH FIRST 500 ROWS ONLY'
+               BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
             EXIT WHEN v_ids.COUNT = 0;
             v_hashes.DELETE;
             FOR i IN 1 .. v_ids.COUNT LOOP
@@ -383,16 +396,13 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_labels AS
                UPDATE bulk_payment SET hashcode = v_hashes(i)
                 WHERE bulk_payment_id = v_ids(i) AND v_hashes(i) IS NOT NULL AND NVL(hashcode, CHR(0)) <> v_hashes(i);
             v_rows := v_rows + SQL%ROWCOUNT;
+            v_read := v_read + v_ids.COUNT;
+            v_last := v_ids(v_ids.COUNT);
+            epf_anon_engine.page_done('LABELS|HASH|BULK_PAYMENT', 'bulk_payment hashes', v_last, v_read, v_rows);
          END LOOP;
-         CLOSE v_cursor;
+         epf_anon_engine.page_end('LABELS|HASH|BULK_PAYMENT');
          log_step(p_run_id, 'LABEL_HASH', 'BULK_PAYMENT', 'OK', v_rows, seconds_since(v_start));
       END IF;
-   EXCEPTION
-      WHEN OTHERS THEN
-         IF v_cursor%ISOPEN THEN
-            CLOSE v_cursor;
-         END IF;
-         RAISE;
    END refresh_hashes;
 
    -- The hash refresh updates PAYMENT and BULK_PAYMENT: their application triggers (ON_UPDATE_BULK_PAYMENT writes into
@@ -436,28 +446,39 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_labels AS
       log_step(p_run_id, 'REHEARSAL', 'E2D LABELS', 'OK', 0, 'PAYMENT_BANK_DETAILS=' || v_mask || ' ' || seconds_since(v_start));
    END rehearse;
 
+   -- Each table in two UPDATEs, in batches on a big table (epf_anon_engine.run_batched):
+   -- its labels and scrambled codes, then its clearing codes (they follow the
+   -- PAYMENT_BANK_DETAILS answer). A scrambled value cannot be told from an original:
+   -- a run that stopped during a statement goes on after its last batch with that same
+   -- statement, or refuses (p_exact).
    PROCEDURE apply_labels(p_run_id IN NUMBER, p_mask_bank_details IN VARCHAR2) IS
       v_mask    VARCHAR2(1) := valid_choice(p_mask_bank_details);
       v_blocked PLS_INTEGER;
+      v_code    PLS_INTEGER;
       v_error   VARCHAR2(4000);
       v_start   PLS_INTEGER := DBMS_UTILITY.GET_TIME;
       v_step    PLS_INTEGER;
       v_set     VARCHAR2(32000);
       v_where   VARCHAR2(32000);
+      v_bset    VARCHAR2(32000);
+      v_bwhere  VARCHAR2(32000);
+      v_list    VARCHAR2(4000);
       v_rows    NUMBER;
       v_left    NUMBER;
       v_kept    NUMBER := 0;
       v_tab     VARCHAR2(30);
       v_marked  t_long := t_long();
-      v_state   VARCHAR2(40);
       v_ncols   PLS_INTEGER;
+      v_nbank   PLS_INTEGER;
+      v_random  BOOLEAN;
    BEGIN
       assert_run(p_run_id, 'E2D_EXEC');
       assert_no_app_trigger;
       load_cols;
       FOR i IN 1 .. g_tables.COUNT LOOP
-         EXECUTE IMMEDIATE 'LOCK TABLE ' || c_epf_owner || '.' || g_tables(i) || ' IN EXCLUSIVE MODE';
+         v_list := v_list || CASE WHEN i > 1 THEN ',' END || g_tables(i);
       END LOOP;
+      epf_anon_engine.hold('LABELS', v_list);
       v_blocked := check_columns(p_run_id);
       IF v_blocked > 0 THEN
          RAISE_APPLICATION_ERROR(-20973, v_blocked || ' column(s) cannot be labelled safely; no data was changed.');
@@ -467,7 +488,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_labels AS
          v_tab := g_tables(t);
          v_set := NULL;
          v_where := NULL;
+         v_bset := NULL;
+         v_bwhere := NULL;
          v_ncols := 0;
+         v_nbank := 0;
+         v_random := FALSE;
          FOR i IN 1 .. g_cols.COUNT LOOP
             IF g_cols(i).tab = v_tab AND g_cols(i).present THEN
                IF g_cols(i).bank AND v_mask = 'N' THEN
@@ -476,28 +501,53 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_labels AS
                   log_step(p_run_id, 'LABEL_APPLY', LOWER(v_tab || '.' || g_cols(i).col), 'DISABLED', v_left, 'kept as it is: PAYMENT_BANK_DETAILS=N');
                ELSIF g_cols(i).kind = 'RANDOM' AND rd_done(g_cols(i)) THEN
                   log_step(p_run_id, 'LABEL_APPLY', LOWER(v_tab || '.' || g_cols(i).col), 'DONE', 0, 'already scrambled by an earlier run');
+               ELSIF g_cols(i).bank THEN
+                  v_bset := v_bset || CASE WHEN v_bset IS NOT NULL THEN ', ' END || 't.' || g_cols(i).col || ' = ' || value_sql(g_cols(i));
+                  v_bwhere := v_bwhere || CASE WHEN v_bwhere IS NOT NULL THEN ' OR ' END || populated_sql(g_cols(i));
+                  v_nbank := v_nbank + 1;
+                  v_marked.EXTEND;
+                  v_marked(v_marked.COUNT) := g_cols(i).tab || '.' || g_cols(i).col;
                ELSE
                   v_set := v_set || CASE WHEN v_set IS NOT NULL THEN ', ' END || 't.' || g_cols(i).col || ' = ' || value_sql(g_cols(i));
                   v_where := v_where || CASE WHEN v_where IS NOT NULL THEN ' OR ' END || populated_sql(g_cols(i));
                   v_ncols := v_ncols + 1;
                   IF g_cols(i).kind = 'RANDOM' THEN
+                     v_random := TRUE;
                      v_marked.EXTEND;
                      v_marked(v_marked.COUNT) := g_cols(i).tab || '.' || g_cols(i).col;
                   END IF;
                END IF;
             END IF;
          END LOOP;
-         IF v_set IS NULL THEN
-            CONTINUE;
+         -- An earlier run with Y scrambled clearing codes of this table and did not
+         -- complete the part: a run with N would report them kept, and a later one with
+         -- Y would scramble them again. One with Y finishes them.
+         IF v_mask = 'N' AND epf_anon_engine.batch_state('LABELS|' || v_tab || '|BANK') IS NOT NULL THEN
+            RAISE_APPLICATION_ERROR(-20859, 'An earlier run with MASK_TRANSACTION_BANK_DETAILS=y scrambled clearing codes of '
+               || LOWER(v_tab) || ' and stopped: run again with y, so that each one is scrambled once.');
          END IF;
-         v_step := DBMS_UTILITY.GET_TIME;
-         EXECUTE IMMEDIATE 'UPDATE ' || c_epf_owner || '.' || v_tab || ' t SET ' || v_set || ' WHERE ' || v_where;
-         v_rows := SQL%ROWCOUNT;
-         log_step(p_run_id, 'LABEL_APPLY', LOWER(v_tab), 'OK', v_rows, v_ncols || ' column(s) PAYMENT_BANK_DETAILS=' || v_mask || ' ' || seconds_since(v_step));
+         IF v_set IS NOT NULL THEN
+            v_step := DBMS_UTILITY.GET_TIME;
+            v_rows := epf_anon_engine.run_batched('LABELS|' || v_tab, v_tab, LOWER(v_tab),
+                         'UPDATE /*+ {ROWID:t} */ ' || c_epf_owner || '.' || v_tab || ' t SET ' || v_set
+                      || ' WHERE (' || v_where || '){RANGE:t}', v_random);
+            log_step(p_run_id, 'LABEL_APPLY', LOWER(v_tab), 'OK', v_rows, v_ncols || ' column(s) PAYMENT_BANK_DETAILS=' || v_mask || ' ' || seconds_since(v_step));
+         END IF;
+         IF v_bset IS NOT NULL THEN
+            v_step := DBMS_UTILITY.GET_TIME;
+            v_rows := epf_anon_engine.run_batched('LABELS|' || v_tab || '|BANK', v_tab, LOWER(v_tab) || ' clearing codes',
+                         'UPDATE /*+ {ROWID:t} */ ' || c_epf_owner || '.' || v_tab || ' t SET ' || v_bset
+                      || ' WHERE (' || v_bwhere || '){RANGE:t}', TRUE);
+            log_step(p_run_id, 'LABEL_APPLY', LOWER(v_tab) || ' clearing codes', 'OK', v_rows,
+                     v_nbank || ' column(s) PAYMENT_BANK_DETAILS=' || v_mask || ' ' || seconds_since(v_step));
+         END IF;
       END LOOP;
 
-      -- Record the scrambled RANDOM_DIGITS columns. The LABEL columns are not counted
-      -- again: the same condition in the same transaction can only read 0 (the
+      refresh_hashes(p_run_id);
+
+      -- Record the scrambled RANDOM_DIGITS columns, with the part's last commit: a run
+      -- stopped before it goes on with the same statements. The LABEL columns are not
+      -- counted again: the same condition in the same transaction can only read 0 (the
       -- verification counts afterwards, from another session).
       FOR i IN 1 .. g_cols.COUNT LOOP
          IF g_cols(i).present AND g_cols(i).kind = 'RANDOM' AND (g_cols(i).tab || '.' || g_cols(i).col) MEMBER OF v_marked THEN
@@ -505,8 +555,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_labels AS
                USING state_key(g_cols(i)), TO_CHAR(p_run_id);
          END IF;
       END LOOP;
-
-      refresh_hashes(p_run_id);
+      epf_anon_engine.part_done('LABELS');
       COMMIT;
       IF v_kept > 0 THEN
          log_step(p_run_id, 'LABEL_VERDICT', 'E2D LABELS', 'INCOMPLETE', v_kept, 'clearing codes were kept (PAYMENT_BANK_DETAILS=N)');
@@ -515,9 +564,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_labels AS
                'Labels set and digits scrambled; hashes refreshed. PAYMENT_BANK_DETAILS=' || v_mask || ' ' || seconds_since(v_start));
    EXCEPTION
       WHEN OTHERS THEN
+         v_code := SQLCODE;
          v_error := SUBSTR(SQLERRM, 1, 4000);
          ROLLBACK;
-         log_step(p_run_id, 'APPLY', 'E2D LABELS', 'ERROR', 0, 'Rolled back: ' || v_error);
+         log_step(p_run_id, 'APPLY', 'E2D LABELS', CASE WHEN v_code = -20850 THEN 'STOPPED' ELSE 'ERROR' END, 0,
+                  epf_anon_engine.part_note(v_error));
          RAISE;
    END apply_labels;
 END epf_e2d_labels;

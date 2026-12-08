@@ -327,7 +327,7 @@ function show_failed_end(   worked, i, n, seen) {
     if (DUR_N <= 2 && FIG_ROWS == 0) {
         wrapped("  FAILED   ", "The checks could not run to their end. Nothing was changed.", "Red")
     } else if (worked) {
-        wrapped("  FAILED   ", fmt_plural(FIG_ROWS, "row") " were changed before it failed. Each table or column is its own transaction: nothing is half done. The triggers of OP are enabled again.", "Red")
+        wrapped("  FAILED   ", fmt_plural(FIG_ROWS, "row") " were changed before it failed. Each table or column is committed once done, a big table batch by batch: a new run finishes what is left. The triggers of OP are enabled again.", "Red")
     } else {
         wrapped("  FAILED   ", "Nothing in OP was changed.", "Red")
     }
@@ -347,7 +347,7 @@ function show_stopped_end() {
     if (DRY || FIG_ROWS == 0) {
         wrapped("  STOPPED   ", "On request. Nothing was changed.", "Yellow")
     } else {
-        wrapped("  STOPPED   ", "On request, after " fmt_plural(FIG_ROWS, "row") " were changed. Every table or column done is complete, and the triggers of OP are enabled again.", "Yellow")
+        wrapped("  STOPPED   ", "On request, after " fmt_plural(FIG_ROWS, "row") " were changed. Every table or column done is complete, a big table stopped between two batches keeps the batches done, and the triggers of OP are enabled again.", "Yellow")
     }
     rule("Yellow")
     wrapped("  Next     ", "the same command resumes from here, with the same translations: " LAUNCHER, "")

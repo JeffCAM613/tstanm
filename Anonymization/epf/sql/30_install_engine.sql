@@ -3,9 +3,10 @@
 -- ============================================================================
 -- Installs EPF_ANON_ENGINE in the OPPAYMENTS schema: a run (EXECUTE) or a dry
 -- run (DRYRUN) of the nine parts in order - A3 CODES BIC REFS KEYVALUE NULLOUT
--- LABELS TEXT CONFIG - after the checks of the run. Each part is one
--- transaction; a part an earlier run completed on this database is skipped, so
--- a run that failed or was stopped resumes where it ended. epf/sql/run/*.sql
+-- LABELS TEXT CONFIG - after the checks of the run. A part commits once done,
+-- a big table batch by batch (0.9.1, run_batched); a part an earlier run
+-- completed on this database is skipped, and one it stopped or failed in goes
+-- on after its last batch, so a run resumes where it ended. epf/sql/run/*.sql
 -- and run_epf_anonymization.sh drive it. The single-part modes of 0.8.0
 -- (A3_EXECUTE, E2B_EXEC ... with the run_*.sql scripts) still work.
 --
@@ -48,7 +49,7 @@ END;
 /
 
 CREATE OR REPLACE PACKAGE &epf_owner..epf_anon_engine AUTHID DEFINER AS
-   c_version CONSTANT VARCHAR2(20) := '0.9.0';
+   c_version CONSTANT VARCHAR2(20) := '0.9.1';
 
    FUNCTION tool_version RETURN VARCHAR2;
    FUNCTION current_run_id RETURN NUMBER;
@@ -71,9 +72,9 @@ CREATE OR REPLACE PACKAGE &epf_owner..epf_anon_engine AUTHID DEFINER AS
    PROCEDURE finish_run(p_status IN VARCHAR2, p_error IN VARCHAR2 DEFAULT NULL);
 
    -- 0.9.0, the one-run shape (epf/sql/run/*.sql, run_epf_anonymization.sh): one
-   -- DRYRUN or EXECUTE run of the nine parts, in order. A part is one transaction;
-   -- a part an earlier run completed on this database is skipped, so a run that
-   -- failed or was stopped resumes where it ended.
+   -- DRYRUN or EXECUTE run of the nine parts, in order. A part commits once done (a
+   -- big table batch by batch, 0.9.1); a part an earlier run completed on this
+   -- database is skipped, so a run that failed or was stopped resumes where it ended.
    PROCEDURE set_mask(p_mask IN VARCHAR2);
    -- A check of the run as the screen shows it: needed REQUIRED or OPTIONAL, met MET or NOT_MET.
    PROCEDURE add_check(p_seq IN NUMBER, p_code IN VARCHAR2, p_title IN VARCHAR2, p_needed IN VARCHAR2,
@@ -93,11 +94,55 @@ CREATE OR REPLACE PACKAGE &epf_owner..epf_anon_engine AUTHID DEFINER AS
    -- A run: the UPDATE triggers of the owner's tables disabled (recorded first), each part
    -- not done yet applied and committed, the triggers enabled again on every way out.
    PROCEDURE apply_slices;
-   -- Asked from another session: the run stops after the part it works on (-20850).
+   -- Asked from another session: the run stops after the batch, or the part, it
+   -- works on (-20850).
    PROCEDURE request_stop(p_run_id IN NUMBER);
    -- Enables again the triggers the run disabled and did not enable yet: from the run
    -- itself, or from run/recover.sql once its session is lost.
    PROCEDURE enable_triggers(p_run_id IN NUMBER, p_enabled OUT NUMBER, p_failed OUT NUMBER);
+
+   -- 0.9.1, batches (see the body): a statement over a big table is committed
+   -- batch by batch, and a run that stopped or failed during a part goes on
+   -- after the last batch it committed.
+   -- BATCH_SIZE (AUTO or blank: sized as they go; else the rows a batch reads)
+   -- and BATCH_MIN_ROWS (smaller tables take one statement), before the apply.
+   PROCEDURE set_batches(p_size IN VARCHAR2 DEFAULT NULL, p_min_rows IN VARCHAR2 DEFAULT NULL);
+   -- A part begins: its tables (a list, OWNER.TABLE or a table of OPPAYMENTS)
+   -- locked IN EXCLUSIVE MODE, now and again after every batch commits.
+   -- p_part is the first word of its keys (NULLOUT for NULLOUT|...).
+   PROCEDURE hold(p_part IN VARCHAR2, p_tables IN VARCHAR2);
+   -- An earlier run committed batches of the part held and did not complete
+   -- it: its hashes are refreshed even where this run changes no row.
+   FUNCTION resumed RETURN BOOLEAN;
+   -- Where statement p_key is: PART (an earlier run stopped during it), DONE,
+   -- or NULL (not begun).
+   FUNCTION batch_state(p_key IN VARCHAR2) RETURN VARCHAR2;
+   -- Runs p_sql over the table p_table of OPPAYMENTS, in one statement or in
+   -- batches, and returns the rows it changed. In p_sql, {RANGE:t} becomes
+   -- " AND t.ROWID BETWEEN :lo AND :hi" for a batch and nothing otherwise (once
+   -- or twice: a MERGE has it in its source and in its ON), {ROWID:t} the hint
+   -- ROWID(t) for a batch. p_key names the statement (PART|...); p_object is
+   -- what the screen shows. p_exact: the statement cannot tell a changed row
+   -- from an original, so an earlier run's batches of another statement refuse.
+   FUNCTION run_batched(p_key IN VARCHAR2, p_table IN VARCHAR2, p_object IN VARCHAR2,
+                        p_sql IN VARCHAR2, p_exact IN BOOLEAN DEFAULT FALSE) RETURN NUMBER;
+   -- The hashes of a part, by pages of primary keys: where its loop p_key goes
+   -- on from (NULL: the first key; a key; 1E125: none left), then each page
+   -- done (committed when its table has BATCH_MIN_ROWS rows or more, or the
+   -- part has committed batches), then the end of the loop. page_start
+   -- instead of page_from: a loop that always begins at the first key.
+   FUNCTION page_from(p_key IN VARCHAR2, p_table IN VARCHAR2) RETURN NUMBER;
+   PROCEDURE page_start(p_table IN VARCHAR2);
+   PROCEDURE page_done(p_key IN VARCHAR2, p_object IN VARCHAR2, p_last IN NUMBER,
+                       p_read IN NUMBER, p_changed IN NUMBER);
+   PROCEDURE page_end(p_key IN VARCHAR2);
+   -- Rows a part changed outside run_batched (CONFIG): kept once a page or a
+   -- batch commits, like the rows of its statements.
+   PROCEDURE part_rows(p_rows IN NUMBER);
+   -- A part completes: its places deleted, in the transaction it commits last.
+   PROCEDURE part_done(p_part IN VARCHAR2);
+   -- The message of a part that failed or stopped: undone, or its batches kept.
+   FUNCTION part_note(p_error IN VARCHAR2) RETURN VARCHAR2;
 END epf_anon_engine;
 /
 
@@ -113,9 +158,56 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
    g_preflight_done BOOLEAN := FALSE;
    g_mask           VARCHAR2(1);
 
-   -- A stop request (request_stop), read between two parts.
+   -- A stop request (request_stop), read between two parts and between two batches.
    c_stopped        CONSTANT PLS_INTEGER := -20850;
    c_parts          CONSTANT VARCHAR2(100) := 'A3 CODES BIC REFS KEYVALUE NULLOUT LABELS TEXT CONFIG';
+
+   -- Batches (set_batches, run_batched), sized as OP sizes its own:
+   --   g_batch_size      BATCH_SIZE: rows a batch reads; 0 = sized as they go
+   --   g_batch_min_rows  BATCH_MIN_ROWS: smaller tables take one statement
+   --   g_budget_*        what one batch may cost (read_budgets)
+   g_batch_size     NUMBER := 0;
+   g_batch_min_rows NUMBER := 100000;
+   g_budget_undo    NUMBER;
+   g_budget_redo    NUMBER;
+   g_block_size     NUMBER;
+   g_budget_text    VARCHAR2(400);
+   -- Seconds a batch may take, so that the screen moves and a stop is soon.
+   c_budget_seconds CONSTANT NUMBER := 60;
+   -- The first batch of a table is at most this many blocks; none is fewer
+   -- than the least.
+   c_first_blocks   CONSTANT PLS_INTEGER := 1024;
+   c_least_blocks   CONSTANT PLS_INTEGER := 8;
+   -- Before a batch has measured them: the undo of one changed row, and the
+   -- rows of a block of a table without statistics.
+   c_undo_per_row   CONSTANT NUMBER := 1000;
+   c_rows_per_block CONSTANT NUMBER := 200;
+   -- The rows of a page of a hash (page_done).
+   c_page           CONSTANT PLS_INTEGER := 500;
+   -- The most undo one changed row has taken so far in this run.
+   g_undo_per_row   NUMBER;
+   -- The extents of the table batched last (read_extents), in rowid order.
+   TYPE t_extent  IS RECORD (obj NUMBER, fno NUMBER, block NUMBER, blocks NUMBER);
+   TYPE t_extents IS TABLE OF t_extent INDEX BY PLS_INTEGER;
+   g_ext_table      VARCHAR2(128);
+   g_ext            t_extents;
+   g_ext_blocks     NUMBER;
+   g_ext_refused    VARCHAR2(400);
+   -- The part at work: the tables it holds (hold), the batches and pages it
+   -- has committed, the rows its statements changed in this run; the pages of
+   -- the hash at work and the rows of its table.
+   g_hold           VARCHAR2(4000);
+   g_part_resumed   BOOLEAN := FALSE;
+   g_part_commits   PLS_INTEGER := 0;
+   g_part_changed   NUMBER := 0;
+   -- Rows of the part's statements not committed yet, and those its commits
+   -- kept: what a part that stopped or failed changed (its SLICE row).
+   g_part_pending   NUMBER := 0;
+   g_part_kept      NUMBER := 0;
+   -- The pages of the hash at work that were committed (shown as batches),
+   -- and the rows of its table.
+   g_page_no        PLS_INTEGER := 0;
+   g_page_total     NUMBER;
 
    FUNCTION tool_version RETURN VARCHAR2 IS
    BEGIN
@@ -933,7 +1025,8 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
    END set_mask;
 
    -- Raises ORA-20850 once a stop was requested for this run (request_stop). Read
-   -- between two parts only, so every part is either done or not begun.
+   -- between two parts here, and between two batches of a part (stop_between):
+   -- what a part's batches committed stays, and the next run goes on after them.
    PROCEDURE check_stop IS
       v_requested VARCHAR2(1);
    BEGIN
@@ -1020,6 +1113,727 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
       END LOOP;
    END enable_triggers;
 
+   -- =========================================================================
+   -- 0.9.1: batches
+   -- =========================================================================
+   -- A statement over a big table of OPPAYMENTS runs in batches of rowid ranges,
+   -- each one committed: the undo holds one batch at a time, never the whole
+   -- table. (One UPDATE of a table of 110 million rows filled the undo
+   -- tablespace of a large copy, failed, and took hours to roll back.) The
+   -- batches are sized as OP sizes its own (op/sql/30_install_engine.sql),
+   -- from what the batch before cost - its undo, its redo and its time -
+   -- against three budgets read once per run (read_budgets): a quarter of the
+   -- undo tablespace, with every row of the range counted as changing; half
+   -- the smallest online log; 60 seconds. The first batch of a table is at most
+   -- 1,024 blocks, each next one at most four times the one before. BATCH_SIZE
+   -- fixes the rows a batch reads instead (the undo budget still caps it). A
+   -- batch the undo tablespace cannot hold after all (ORA-30036) is undone by
+   -- Oracle and done again a quarter as big. A table of fewer rows than
+   -- BATCH_MIN_ROWS, and one whose extents cannot be read, takes one
+   -- statement, in the part's own transaction.
+   --
+   -- With each batch, in its transaction, the statement's place is written to
+   -- anon_meta.epf_batch: a run that stops or fails during a part keeps what
+   -- its batches committed (with what the part did before them), and the next
+   -- run goes on after the last one - never over those rows a second time,
+   -- which a scrambled number or a remittance text could not tell from an
+   -- original. The hashes of a part are recomputed by pages of primary keys
+   -- the same way (page_from, page_done, page_end). The part's tables are
+   -- locked again after each commit (hold), a stop asked for is read between
+   -- two batches, and the part deletes its places in the transaction that
+   -- completes it (part_done).
+
+   FUNCTION fmt(p_n IN NUMBER) RETURN VARCHAR2 IS
+   BEGIN
+      RETURN TO_CHAR(p_n, 'FM999,999,999,999,990');
+   END fmt;
+
+   -- 1.5 GB, 512 MB: a size in words.
+   FUNCTION size_text(p_bytes IN NUMBER) RETURN VARCHAR2 IS
+   BEGIN
+      IF p_bytes IS NULL THEN
+         RETURN 'unknown';
+      ELSIF p_bytes >= 1073741824 THEN
+         RETURN TO_CHAR(ROUND(p_bytes / 1073741824, 1), 'FM999,990.0') || ' GB';
+      END IF;
+      RETURN TO_CHAR(ROUND(p_bytes / 1048576), 'FM999,990') || ' MB';
+   END size_text;
+
+   -- What one batch may cost (see above), read once per run. A figure the
+   -- session cannot read - no grant, or an undo tablespace the container
+   -- shares - takes a default: 512 MB of undo, 128 MB of redo, 8 KB blocks.
+   PROCEDURE read_budgets IS
+      v_block   VARCHAR2(100);
+      v_undo_ts VARCHAR2(128);
+      v_undo    NUMBER;
+      v_log     NUMBER;
+   BEGIN
+      IF g_block_size IS NOT NULL THEN
+         RETURN;
+      END IF;
+      BEGIN
+         EXECUTE IMMEDIATE
+            'SELECT MAX(CASE WHEN name = ''db_block_size'' THEN value END),'
+         || '       MAX(CASE WHEN name = ''undo_tablespace'' THEN value END)'
+         || '  FROM v$parameter WHERE name IN (''db_block_size'', ''undo_tablespace'')'
+            INTO v_block, v_undo_ts;
+         EXECUTE IMMEDIATE
+            'SELECT SUM(CASE WHEN autoextensible = ''YES'' THEN GREATEST(maxbytes, bytes) ELSE bytes END)'
+         || '  FROM dba_data_files WHERE tablespace_name = :t'
+            INTO v_undo USING v_undo_ts;
+      EXCEPTION
+         WHEN OTHERS THEN
+            NULL;
+      END;
+      BEGIN
+         EXECUTE IMMEDIATE 'SELECT MIN(bytes) FROM v$log' INTO v_log;
+      EXCEPTION
+         WHEN OTHERS THEN
+            NULL;
+      END;
+      g_block_size  := NVL(TO_NUMBER(v_block), 8192);
+      g_budget_undo := NVL(NULLIF(v_undo, 0) / 4, 512 * 1048576);
+      g_budget_redo := NVL(NULLIF(v_log, 0) / 2, 128 * 1048576);
+      g_budget_text := 'undo ' || size_text(g_budget_undo)
+                    || CASE WHEN v_undo > 0 THEN ' (a quarter of ' || v_undo_ts || ', ' || size_text(v_undo) || ')'
+                            ELSE ' (the undo tablespace could not be read)' END
+                    || ', redo ' || size_text(g_budget_redo)
+                    || CASE WHEN v_log > 0 THEN ' (half a ' || size_text(v_log) || ' online log)'
+                            ELSE ' (the online logs could not be read)' END
+                    || ', ' || c_budget_seconds || ' s';
+   END read_budgets;
+
+   -- The rowid of row p_row of block p_block of file p_fno (relative) of the
+   -- object p_obj (data object id). A bigfile tablespace has one file, number
+   -- 1024 in dba_extents, and 32-bit block numbers: the file bits of its
+   -- rowids are the top bits of the block number.
+   FUNCTION rowid_at(p_obj IN NUMBER, p_fno IN NUMBER, p_block IN NUMBER, p_row IN NUMBER) RETURN ROWID IS
+   BEGIN
+      IF p_fno = 1024 THEN
+         RETURN DBMS_ROWID.ROWID_CREATE(1, p_obj, TRUNC(p_block / 4194304), MOD(p_block, 4194304), p_row);
+      END IF;
+      RETURN DBMS_ROWID.ROWID_CREATE(1, p_obj, p_fno, p_block, p_row);
+   END rowid_at;
+
+   -- The undo the run's open transaction holds, in bytes; NULL when the
+   -- session cannot read it.
+   FUNCTION undo_held RETURN NUMBER IS
+      v NUMBER;
+   BEGIN
+      EXECUTE IMMEDIATE
+         'SELECT NVL(MAX(t.used_ublk), 0) FROM v$transaction t JOIN v$session s ON s.taddr = t.addr'
+      || ' WHERE s.sid = TO_NUMBER(SYS_CONTEXT(''USERENV'', ''SID''))'
+         INTO v;
+      RETURN v * g_block_size;
+   EXCEPTION
+      WHEN OTHERS THEN
+         RETURN NULL;
+   END undo_held;
+
+   -- The redo the run's session has written so far, in bytes; NULL when the
+   -- session cannot read it.
+   FUNCTION redo_written RETURN NUMBER IS
+      v NUMBER;
+   BEGIN
+      EXECUTE IMMEDIATE
+         'SELECT MAX(m.value) FROM v$mystat m JOIN v$statname n ON n.statistic# = m.statistic#'
+      || ' WHERE n.name = ''redo size'''
+         INTO v;
+      RETURN v;
+   EXCEPTION
+      WHEN OTHERS THEN
+         RETURN NULL;
+   END redo_written;
+
+   -- The extents of a table of OPPAYMENTS in rowid order - by object (a
+   -- partition is one), file and block - into g_ext; none for an
+   -- index-organized table or a cluster. Kept for the next statement over the
+   -- same table: an extent added since holds no row that begins there.
+   PROCEDURE read_extents(p_table IN VARCHAR2) IS
+      TYPE t_nums IS TABLE OF NUMBER;
+      v_obj    t_nums;
+      v_fno    t_nums;
+      v_block  t_nums;
+      v_blocks t_nums;
+   BEGIN
+      IF g_ext_table = UPPER(p_table) THEN
+         RETURN;
+      END IF;
+      g_ext.DELETE;
+      g_ext_blocks := 0;
+      g_ext_table  := UPPER(p_table);
+      BEGIN
+         EXECUTE IMMEDIATE
+            'SELECT o.data_object_id, e.relative_fno, e.block_id, e.blocks'
+         || '  FROM dba_extents e'
+         || '  JOIN dba_objects o ON o.owner = e.owner AND o.object_name = e.segment_name'
+         || '   AND o.object_type = e.segment_type'
+         || '   AND NVL(o.subobject_name, ''-'') = NVL(e.partition_name, ''-'')'
+         || ' WHERE e.owner = :o AND e.segment_name = :t'
+         || '   AND e.segment_type IN (''TABLE'', ''TABLE PARTITION'', ''TABLE SUBPARTITION'')'
+         || ' ORDER BY o.data_object_id, e.relative_fno, e.block_id'
+            BULK COLLECT INTO v_obj, v_fno, v_block, v_blocks
+            USING c_epf_owner, UPPER(p_table);
+      EXCEPTION
+         WHEN OTHERS THEN
+            -- dba_extents not readable (epf/sql/10_create_metadata_schema.sql
+            -- gives it): one statement per table, as before - said once.
+            IF g_ext_refused IS NULL THEN
+               g_ext_refused := SUBSTR(SQLERRM, 1, 400);
+               log_step('BATCHES', 'extents', NULL, 'WARN', NULL,
+                        'big tables are changed in one statement each: dba_extents cannot be read: ' || g_ext_refused);
+            END IF;
+            RETURN;
+      END;
+      FOR i IN 1 .. v_obj.COUNT LOOP
+         g_ext(i).obj    := v_obj(i);
+         g_ext(i).fno    := v_fno(i);
+         g_ext(i).block  := v_block(i);
+         g_ext(i).blocks := v_blocks(i);
+         g_ext_blocks    := g_ext_blocks + v_blocks(i);
+      END LOOP;
+   END read_extents;
+
+   -- Where the batches of a statement are, for the live view (epf_progress):
+   -- the batch, about how many the statement takes, the rows changed so far,
+   -- the blocks (or rows of a hash) read so far of all, what it changes. The
+   -- first batch (none read yet) sets when the batches began. Autonomous, as
+   -- set_progress.
+   PROCEDURE batch_progress(p_no IN NUMBER, p_about IN NUMBER, p_rows IN NUMBER,
+                            p_done IN NUMBER, p_blocks IN NUMBER, p_object IN VARCHAR2) IS
+      PRAGMA AUTONOMOUS_TRANSACTION;
+   BEGIN
+      IF g_run_id IS NULL THEN
+         RETURN;
+      END IF;
+      EXECUTE IMMEDIATE 'UPDATE ' || c_meta_owner || '.epf_progress'
+         || ' SET batch_no = :1, batch_about = :2, batch_rows = :3, batch_blocks = :4, batch_done = :5,'
+         || ' batch_started = CASE WHEN :6 = 0 OR batch_started IS NULL THEN SYSTIMESTAMP ELSE batch_started END,'
+         || ' batch_at = SYSTIMESTAMP, batch_object = :7'
+         || ' WHERE run_id = :8'
+         USING p_no, p_about, p_rows, p_blocks, p_done, p_done, SUBSTR(p_object, 1, 300), g_run_id;
+      COMMIT;
+   END batch_progress;
+
+   -- The batches of a statement ended, before its row is logged: a second
+   -- session never counts their rows twice, in the row and here.
+   PROCEDURE batch_clear IS
+      PRAGMA AUTONOMOUS_TRANSACTION;
+   BEGIN
+      IF g_run_id IS NULL THEN
+         RETURN;
+      END IF;
+      EXECUTE IMMEDIATE 'UPDATE ' || c_meta_owner || '.epf_progress'
+         || ' SET batch_no = NULL, batch_about = NULL, batch_rows = NULL, batch_blocks = NULL, batch_done = NULL,'
+         || ' batch_started = NULL, batch_at = NULL, batch_object = NULL'
+         || ' WHERE run_id = :1'
+         USING g_run_id;
+      COMMIT;
+   END batch_clear;
+
+   -- The tables of the part at work, locked again: a commit released them.
+   PROCEDURE lock_held IS
+      v_name VARCHAR2(300);
+   BEGIN
+      FOR i IN 1 .. NVL(REGEXP_COUNT(g_hold, '[^, ]+'), 0) LOOP
+         v_name := UPPER(REGEXP_SUBSTR(g_hold, '[^, ]+', 1, i));
+         EXECUTE IMMEDIATE 'LOCK TABLE ' || CASE WHEN INSTR(v_name, '.') = 0 THEN c_epf_owner || '.' END
+                        || v_name || ' IN EXCLUSIVE MODE';
+      END LOOP;
+   END lock_held;
+
+   PROCEDURE hold(p_part IN VARCHAR2, p_tables IN VARCHAR2) IS
+      v_marks NUMBER;
+   BEGIN
+      g_hold         := p_tables;
+      g_part_commits := 0;
+      g_part_changed := 0;
+      g_part_pending := 0;
+      g_part_kept    := 0;
+      lock_held;
+      EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM ' || c_meta_owner || '.epf_batch WHERE batch_key LIKE :1'
+         INTO v_marks USING p_part || '|%';
+      g_part_resumed := v_marks > 0;
+   END hold;
+
+   FUNCTION resumed RETURN BOOLEAN IS
+   BEGIN
+      RETURN g_part_resumed;
+   END resumed;
+
+   FUNCTION batch_state(p_key IN VARCHAR2) RETURN VARCHAR2 IS
+      v_state VARCHAR2(10);
+   BEGIN
+      EXECUTE IMMEDIATE 'SELECT MAX(state) FROM ' || c_meta_owner || '.epf_batch WHERE batch_key = :1'
+         INTO v_state USING p_key;
+      RETURN v_state;
+   END batch_state;
+
+   -- Raises ORA-20850 between two batches once a stop was requested for this run.
+   PROCEDURE stop_between(p_where IN VARCHAR2) IS
+      v_requested VARCHAR2(1);
+   BEGIN
+      IF g_run_id IS NULL THEN
+         RETURN;
+      END IF;
+      EXECUTE IMMEDIATE 'SELECT MAX(stop_requested) FROM ' || c_meta_owner || '.epf_run WHERE run_id = :1'
+         INTO v_requested USING g_run_id;
+      IF v_requested = 'Y' THEN
+         RAISE_APPLICATION_ERROR(c_stopped,
+            'Stopped on request in ' || p_where || '. What its batches changed is committed; a new run finishes the part.');
+      END IF;
+   END stop_between;
+
+   -- The place of statement p_key, in the transaction of the work it records:
+   -- PART with the last block (or key) done, or DONE.
+   PROCEDURE mark(p_key IN VARCHAR2, p_hash IN VARCHAR2, p_state IN VARCHAR2, p_obj IN NUMBER,
+                  p_fno IN NUMBER, p_block IN NUMBER, p_last IN NUMBER, p_rows IN NUMBER) IS
+   BEGIN
+      EXECUTE IMMEDIATE 'MERGE INTO ' || c_meta_owner || '.epf_batch b'
+         || ' USING (SELECT :1 k FROM dual) s ON (b.batch_key = s.k)'
+         || ' WHEN MATCHED THEN UPDATE SET b.sql_hash = :2, b.state = :3, b.object_id = :4, b.file_no = :5,'
+         || ' b.block_no = :6, b.last_id = :7, b.rows_done = NVL(b.rows_done, 0) + :8,'
+         || ' b.batches = NVL(b.batches, 0) + 1, b.run_id = :9, b.updated_at = SYSTIMESTAMP'
+         || ' WHEN NOT MATCHED THEN INSERT (batch_key, sql_hash, state, object_id, file_no, block_no, last_id,'
+         || ' rows_done, batches, run_id) VALUES (:10, :11, :12, :13, :14, :15, :16, :17, 1, :18)'
+         USING p_key, p_hash, p_state, p_obj, p_fno, p_block, p_last, NVL(p_rows, 0), g_run_id,
+               p_key, p_hash, p_state, p_obj, p_fno, p_block, p_last, NVL(p_rows, 0), g_run_id;
+   END mark;
+
+   PROCEDURE set_batches(p_size IN VARCHAR2 DEFAULT NULL, p_min_rows IN VARCHAR2 DEFAULT NULL) IS
+      -- A whole number, or nothing (or AUTO) for the default; anything else
+      -- is an error rather than a quiet default.
+      FUNCTION whole(p_value IN VARCHAR2, p_name IN VARCHAR2, p_default IN NUMBER) RETURN NUMBER IS
+         v VARCHAR2(100) := UPPER(TRIM(p_value));
+      BEGIN
+         IF v IS NULL OR v = 'AUTO' THEN
+            RETURN p_default;
+         ELSIF REGEXP_LIKE(v, '^[0-9]{1,12}$') THEN
+            RETURN TO_NUMBER(v);
+         END IF;
+         RAISE_APPLICATION_ERROR(-20858,
+            p_name || ' must be a whole number, not "' || SUBSTR(p_value, 1, 30) || '". Nothing has been changed.');
+      END whole;
+   BEGIN
+      g_batch_size     := whole(p_size, 'BATCH_SIZE', 0);
+      g_batch_min_rows := whole(p_min_rows, 'BATCH_MIN_ROWS', 100000);
+      read_budgets;
+      log_step('BATCHES', 'batches', NULL, 'OK', NULL,
+               CASE WHEN g_batch_size > 0 THEN fmt(g_batch_size) || ' rows each' ELSE 'sized as they go' END
+            || ', for tables of ' || fmt(g_batch_min_rows) || ' rows or more; each at most ' || g_budget_text);
+   END set_batches;
+
+   FUNCTION run_batched(p_key IN VARCHAR2, p_table IN VARCHAR2, p_object IN VARCHAR2,
+                        p_sql IN VARCHAR2, p_exact IN BOOLEAN DEFAULT FALSE) RETURN NUMBER
+   IS
+      e_undo_full EXCEPTION;
+      PRAGMA EXCEPTION_INIT(e_undo_full, -30036);
+
+      v_hash     VARCHAR2(64);
+      v_ranges   PLS_INTEGER := REGEXP_COUNT(p_sql, '\{RANGE:');
+      v_sql      VARCHAR2(32767);
+      v_batched  BOOLEAN;
+      v_n        NUMBER;
+      v_rows     NUMBER      := 0;
+      v_nrows    NUMBER;
+      v_nblocks  NUMBER;
+      v_tables   PLS_INTEGER;
+      -- The place an earlier run left (epf_batch).
+      v_state    VARCHAR2(10);
+      v_was      VARCHAR2(64);
+      v_mobj     NUMBER;
+      v_mfno     NUMBER;
+      v_mblock   NUMBER;
+      v_found    PLS_INTEGER := 0;
+      -- What the batches of this statement cost: undo of a changed row (the
+      -- most), rows of a block, redo and seconds of a block (the last batch).
+      v_upr      NUMBER;
+      v_rpb      NUMBER;
+      v_redo_pb  NUMBER;
+      v_secs_pb  NUMBER;
+      -- Where the batches are: extent, blocks into it, blocks done (skipped
+      -- ones included), blocks an earlier run did.
+      v_i        PLS_INTEGER := 1;
+      v_k        NUMBER      := 0;
+      v_done     NUMBER      := 0;
+      v_skipped  NUMBER      := 0;
+      v_batch    PLS_INTEGER := 0;
+      v_want     NUMBER;
+      v_about    NUMBER;
+      -- One batch: its range, its size, where the next begins, its last block.
+      v_lo       ROWID;
+      v_hi       ROWID;
+      v_take     NUMBER;
+      v_end_i    PLS_INTEGER;
+      v_end_k    NUMBER;
+      v_lobj     NUMBER;
+      v_lfno     NUMBER;
+      v_lblock   NUMBER;
+      v_t0       NUMBER;
+      v_r0       NUMBER;
+      v_r1       NUMBER;
+      v_u0       NUMBER;
+      v_undo     NUMBER;
+      v_full     BOOLEAN;
+
+      -- The statement as it runs: in batches, or whole.
+      FUNCTION expand(p_batch IN BOOLEAN) RETURN VARCHAR2 IS
+      BEGIN
+         IF p_batch THEN
+            RETURN REGEXP_REPLACE(REGEXP_REPLACE(p_sql, '\{RANGE:([A-Za-z0-9_$#]+)\}',
+                                                 ' AND \1.ROWID BETWEEN :lo AND :hi'),
+                                  '\{ROWID:([A-Za-z0-9_$#]+)\}', 'ROWID(\1)');
+         END IF;
+         RETURN REGEXP_REPLACE(REGEXP_REPLACE(p_sql, '\{RANGE:[A-Za-z0-9_$#]+\}'), '\{ROWID:[A-Za-z0-9_$#]+\}');
+      END expand;
+
+      -- One batch, over the range [v_lo, v_hi] (named once or twice).
+      PROCEDURE execute_it IS
+      BEGIN
+         IF v_ranges >= 2 THEN
+            EXECUTE IMMEDIATE v_sql USING v_lo, v_hi, v_lo, v_hi;
+         ELSE
+            EXECUTE IMMEDIATE v_sql USING v_lo, v_hi;
+         END IF;
+         v_n := SQL%ROWCOUNT;
+      END execute_it;
+
+      -- The blocks a batch may have: the undo budget with every row of the
+      -- range changing; then BATCH_SIZE, or the redo and time budgets by what
+      -- the last batch cost.
+      FUNCTION size_by_budget RETURN NUMBER IS
+         v NUMBER := g_budget_undo / (NVL(v_upr, NVL(g_undo_per_row, c_undo_per_row)) * v_rpb);
+      BEGIN
+         IF g_batch_size > 0 THEN
+            v := LEAST(v, g_batch_size / v_rpb);
+         ELSE
+            IF v_redo_pb > 0 THEN
+               v := LEAST(v, g_budget_redo / v_redo_pb);
+            END IF;
+            IF v_secs_pb > 0 THEN
+               v := LEAST(v, c_budget_seconds / v_secs_pb);
+            END IF;
+         END IF;
+         RETURN GREATEST(c_least_blocks, FLOOR(v));
+      END size_by_budget;
+
+      -- About how many batches p_left blocks take: the next one p_next blocks,
+      -- each after it up to four times the one before, none over the budget.
+      FUNCTION batches_for(p_left IN NUMBER, p_next IN NUMBER) RETURN NUMBER IS
+         v_cap  NUMBER := size_by_budget;
+         v_size NUMBER := LEAST(GREATEST(p_next, 1), v_cap);
+         v_left NUMBER := p_left;
+         v_more NUMBER := 0;
+      BEGIN
+         WHILE v_left > 0 AND v_size < v_cap LOOP
+            v_more := v_more + 1;
+            v_left := v_left - v_size;
+            v_size := LEAST(v_cap, v_size * 4);
+         END LOOP;
+         RETURN v_more + CASE WHEN v_left > 0 THEN CEIL(v_left / v_size) ELSE 0 END;
+      END batches_for;
+
+      -- The range of v_want blocks from where the batches are (v_i, v_k),
+      -- within one object: into v_lo, v_hi and v_take, its last block into
+      -- v_lobj, v_lfno, v_lblock, and where the next batch begins into
+      -- v_end_i, v_end_k.
+      PROCEDURE take_range IS
+         v_obj  NUMBER      := g_ext(v_i).obj;
+         v_j    PLS_INTEGER := v_i;
+         v_off  NUMBER      := v_k;
+         v_room NUMBER;
+      BEGIN
+         v_lo   := rowid_at(v_obj, g_ext(v_j).fno, g_ext(v_j).block + v_off, 0);
+         v_take := 0;
+         LOOP
+            v_room := g_ext(v_j).blocks - v_off;
+            v_lfno := g_ext(v_j).fno;
+            IF v_want - v_take < v_room THEN
+               v_off    := v_off + (v_want - v_take);
+               v_lblock := g_ext(v_j).block + v_off - 1;
+               v_take   := v_want;
+               EXIT;
+            END IF;
+            v_take   := v_take + v_room;
+            v_lblock := g_ext(v_j).block + g_ext(v_j).blocks - 1;
+            v_j      := v_j + 1;
+            v_off    := 0;
+            EXIT WHEN v_take >= v_want OR v_j > g_ext.COUNT;
+            EXIT WHEN g_ext(v_j).obj <> v_obj;
+         END LOOP;
+         v_lobj  := v_obj;
+         v_hi    := rowid_at(v_obj, v_lfno, v_lblock, 32767);
+         v_end_i := v_j;
+         v_end_k := v_off;
+      END take_range;
+   BEGIN
+      v_hash := RAWTOHEX(DBMS_CRYPTO.HASH(TO_CLOB(p_sql), DBMS_CRYPTO.HASH_SH256));
+      BEGIN
+         EXECUTE IMMEDIATE 'SELECT state, sql_hash, object_id, file_no, block_no FROM '
+                        || c_meta_owner || '.epf_batch WHERE batch_key = :1'
+            INTO v_state, v_was, v_mobj, v_mfno, v_mblock USING p_key;
+      EXCEPTION
+         WHEN NO_DATA_FOUND THEN
+            v_state := NULL;
+      END;
+      -- A place of another table of that name - the table was made again since,
+      -- an import of the copy - says nothing of this one.
+      IF v_state IS NOT NULL THEN
+         SELECT COUNT(*) INTO v_found FROM user_objects
+          WHERE object_name = UPPER(p_table) AND data_object_id = v_mobj
+            AND object_type IN ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION');
+         IF v_found = 0 THEN
+            EXECUTE IMMEDIATE 'DELETE FROM ' || c_meta_owner || '.epf_batch WHERE batch_key = :1' USING p_key;
+            v_state := NULL;
+         END IF;
+      END IF;
+      IF v_state IS NOT NULL AND v_was = v_hash THEN
+         IF v_state = 'DONE' THEN
+            -- Done by an earlier run whose part did not complete.
+            RETURN 0;
+         END IF;
+      ELSIF v_state = 'PART' AND p_exact THEN
+         RAISE_APPLICATION_ERROR(-20859,
+            'An earlier run stopped during ' || p_object || ' with other settings (MASK_TRANSACTION_BANK_DETAILS,'
+            || ' or the inventory): run again with those it had, so that its rows are not changed twice.');
+      ELSIF v_state IS NOT NULL THEN
+         -- Another statement: this one goes over every block (it changes only
+         -- what still has to change).
+         EXECUTE IMMEDIATE 'DELETE FROM ' || c_meta_owner || '.epf_batch WHERE batch_key = :1' USING p_key;
+         v_state := NULL;
+      END IF;
+
+      SELECT MAX(num_rows), MAX(blocks), COUNT(*) INTO v_nrows, v_nblocks, v_tables
+        FROM all_tables
+       WHERE owner = c_epf_owner AND table_name = UPPER(p_table);
+      -- A table without statistics: its rows as its blocks could hold them
+      -- (c_rows_per_block a block), on the high side.
+      IF v_tables > 0 AND v_nrows IS NULL THEN
+         SELECT SUM(blocks) * c_rows_per_block INTO v_nrows
+           FROM user_segments
+          WHERE segment_name = UPPER(p_table) AND segment_type IN ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION');
+         v_nrows := NVL(v_nrows, 0);
+      END IF;
+      -- An earlier run's batches of this statement: in batches again, whatever its size.
+      -- (No mark is no PART: a NULL here would skip the statement both ways.)
+      v_batched := v_tables > 0 AND (v_nrows >= g_batch_min_rows OR NVL(v_state, '-') = 'PART');
+      IF v_batched THEN
+         read_budgets;
+         read_extents(p_table);
+         v_batched := g_ext.COUNT > 0;
+      END IF;
+
+      IF NOT v_batched THEN
+         IF v_state = 'PART' AND p_exact THEN
+            RAISE_APPLICATION_ERROR(-20859,
+               'An earlier run stopped during ' || p_object || ' and its extents cannot be read now:'
+               || ' its rows would be changed twice. Give OPPAYMENTS SELECT on SYS.DBA_EXTENTS and run again.');
+         END IF;
+         EXECUTE IMMEDIATE expand(FALSE);
+         v_n := SQL%ROWCOUNT;
+         -- Committed with the part, or with its next batch; with the table's
+         -- object, as the place of a batch.
+         SELECT MIN(data_object_id) INTO v_mobj FROM user_objects
+          WHERE object_name = UPPER(p_table) AND object_type IN ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION');
+         mark(p_key, v_hash, 'DONE', v_mobj, NULL, NULL, NULL, v_n);
+         g_part_changed := g_part_changed + v_n;
+         g_part_pending := g_part_pending + v_n;
+         RETURN v_n;
+      END IF;
+
+      -- Where an earlier run's batches ended: every block up to its last one
+      -- is done.
+      IF v_state = 'PART' THEN
+         WHILE v_i <= g_ext.COUNT LOOP
+            EXIT WHEN g_ext(v_i).obj > v_mobj
+                   OR (g_ext(v_i).obj = v_mobj
+                       AND (g_ext(v_i).fno > v_mfno
+                            OR (g_ext(v_i).fno = v_mfno AND g_ext(v_i).block + g_ext(v_i).blocks - 1 > v_mblock)));
+            v_done := v_done + g_ext(v_i).blocks;
+            v_i    := v_i + 1;
+         END LOOP;
+         IF v_i <= g_ext.COUNT AND g_ext(v_i).obj = v_mobj AND g_ext(v_i).fno = v_mfno
+            AND g_ext(v_i).block <= v_mblock THEN
+            v_k    := v_mblock - g_ext(v_i).block + 1;
+            v_done := v_done + v_k;
+         END IF;
+         v_skipped := v_done;
+      END IF;
+
+      v_rpb  := CASE WHEN v_nrows > 0 AND v_nblocks > 0 THEN v_nrows / v_nblocks ELSE c_rows_per_block END;
+      v_sql  := expand(TRUE);
+      v_want := size_by_budget;
+      IF g_batch_size = 0 THEN
+         v_want := LEAST(v_want, c_first_blocks);
+      END IF;
+
+      WHILE v_i <= g_ext.COUNT LOOP
+         take_range;
+         v_batch := v_batch + 1;
+         v_about := v_batch + batches_for(g_ext_blocks - v_done - v_take, v_take * 4);
+         batch_progress(v_batch, v_about, v_rows, v_done - v_skipped, g_ext_blocks - v_skipped, p_object);
+         v_t0   := DBMS_UTILITY.GET_TIME;
+         v_r0   := redo_written;
+         v_u0   := undo_held;
+         v_full := FALSE;
+         BEGIN
+            execute_it;
+         EXCEPTION
+            WHEN e_undo_full THEN
+               IF v_take <= c_least_blocks THEN
+                  RAISE;
+               END IF;
+               v_full := TRUE;
+         END;
+
+         IF v_full THEN
+            -- The undo tablespace could not hold this batch after all, and
+            -- Oracle has undone the statement (what the part did before it
+            -- stays). The same range again, a quarter as big; every later
+            -- batch sized for a quarter of the undo.
+            g_budget_undo := g_budget_undo / 4;
+            v_want  := GREATEST(c_least_blocks, FLOOR(v_take / 4));
+            v_batch := v_batch - 1;
+            log_step('BATCHES', p_object, NULL, 'WARN', NULL,
+                     'the undo tablespace could not hold a batch of ' || fmt(v_take)
+                     || ' blocks; again in batches of ' || fmt(v_want));
+         ELSE
+            mark(p_key, v_hash, CASE WHEN v_end_i > g_ext.COUNT THEN 'DONE' ELSE 'PART' END,
+                 v_lobj, v_lfno, v_lblock, NULL, v_n);
+            v_undo := undo_held;
+            COMMIT;
+            v_r1 := redo_written;
+            g_part_commits := g_part_commits + 1;
+            g_part_changed := g_part_changed + v_n;
+            g_part_kept    := g_part_kept + g_part_pending + v_n;
+            g_part_pending := 0;
+            v_rows := v_rows + v_n;
+            v_done := v_done + v_take;
+            v_i    := v_end_i;
+            v_k    := v_end_k;
+            lock_held;
+
+            -- What the batch cost. Undo is counted in blocks, and without what
+            -- the part held before it: a batch that changed few rows says
+            -- nothing of the undo of one.
+            v_undo := v_undo - NVL(v_u0, 0);
+            IF v_n > 0 AND v_undo >= 16 * g_block_size THEN
+               v_upr          := GREATEST(NVL(v_upr, 0), v_undo / v_n);
+               g_undo_per_row := GREATEST(NVL(g_undo_per_row, 0), v_undo / v_n);
+            END IF;
+            v_rpb     := GREATEST(v_rpb, v_n / v_take);
+            v_redo_pb := CASE WHEN v_r1 > v_r0 THEN (v_r1 - v_r0) / v_take END;
+            v_secs_pb := GREATEST(DBMS_UTILITY.GET_TIME - v_t0, 0) / 100 / v_take;
+            EXIT WHEN v_i > g_ext.COUNT;
+
+            stop_between(p_object || ', after batch ' || v_batch || ' of about ' || v_about);
+
+            v_want := size_by_budget;
+            IF g_batch_size = 0 THEN
+               v_want := LEAST(v_want, v_take * 4);
+            END IF;
+         END IF;
+      END LOOP;
+      IF v_batch = 0 THEN
+         -- Every block was done by an earlier run: the statement is.
+         mark(p_key, v_hash, 'DONE', v_mobj, v_mfno, v_mblock, NULL, 0);
+      END IF;
+      batch_clear;
+      RETURN v_rows;
+   EXCEPTION
+      WHEN OTHERS THEN
+         -- Stopped or failed between two batches: what they changed is
+         -- committed, and their places with it.
+         IF v_batched THEN
+            batch_clear;
+         END IF;
+         RAISE;
+   END run_batched;
+
+   PROCEDURE page_start(p_table IN VARCHAR2) IS
+   BEGIN
+      g_page_no := 0;
+      SELECT MAX(num_rows) INTO g_page_total FROM all_tables
+       WHERE owner = c_epf_owner AND table_name = UPPER(p_table);
+      -- Without statistics: as run_batched counts them, on the high side.
+      IF g_page_total IS NULL THEN
+         SELECT SUM(blocks) * c_rows_per_block INTO g_page_total
+           FROM user_segments
+          WHERE segment_name = UPPER(p_table) AND segment_type IN ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION');
+      END IF;
+   END page_start;
+
+   FUNCTION page_from(p_key IN VARCHAR2, p_table IN VARCHAR2) RETURN NUMBER IS
+      v_state VARCHAR2(10);
+      v_last  NUMBER;
+   BEGIN
+      page_start(p_table);
+      -- Rows the statements of this run changed: every hash again.
+      IF g_part_changed > 0 THEN
+         EXECUTE IMMEDIATE 'DELETE FROM ' || c_meta_owner || '.epf_batch WHERE batch_key = :1' USING p_key;
+         RETURN NULL;
+      END IF;
+      EXECUTE IMMEDIATE 'SELECT state, last_id FROM ' || c_meta_owner || '.epf_batch WHERE batch_key = :1'
+         INTO v_state, v_last USING p_key;
+      RETURN CASE WHEN v_state = 'DONE' THEN 1E125 ELSE v_last END;
+   EXCEPTION
+      WHEN NO_DATA_FOUND THEN
+         RETURN NULL;
+   END page_from;
+
+   -- A page of a hash is a batch of the part (committed, shown, a place to
+   -- stop) when its table is of BATCH_MIN_ROWS rows or more, or when the
+   -- part has committed batches already. Otherwise it stays in the part's
+   -- one transaction, which a failure undoes whole, as before batches.
+   PROCEDURE page_done(p_key IN VARCHAR2, p_object IN VARCHAR2, p_last IN NUMBER,
+                       p_read IN NUMBER, p_changed IN NUMBER) IS
+   BEGIN
+      mark(p_key, NULL, 'PART', NULL, NULL, NULL, p_last, NULL);
+      IF g_part_commits = 0 AND NVL(g_page_total, 0) < g_batch_min_rows THEN
+         RETURN;
+      END IF;
+      COMMIT;
+      g_part_commits := g_part_commits + 1;
+      g_part_kept    := g_part_kept + g_part_pending;
+      g_part_pending := 0;
+      g_page_no      := g_page_no + 1;
+      lock_held;
+      batch_progress(g_page_no, GREATEST(g_page_no, CEIL(NVL(g_page_total, 0) / c_page)), p_changed,
+                     p_read, GREATEST(NVL(g_page_total, 0), p_read), p_object);
+      stop_between(p_object || ', after ' || fmt(p_read) || ' rows');
+   END page_done;
+
+   PROCEDURE page_end(p_key IN VARCHAR2) IS
+   BEGIN
+      mark(p_key, NULL, 'DONE', NULL, NULL, NULL, NULL, NULL);
+      IF g_page_no > 0 THEN
+         batch_clear;
+      END IF;
+      g_page_no := 0;
+   END page_end;
+
+   PROCEDURE part_rows(p_rows IN NUMBER) IS
+   BEGIN
+      g_part_pending := g_part_pending + NVL(p_rows, 0);
+   END part_rows;
+
+   PROCEDURE part_done(p_part IN VARCHAR2) IS
+   BEGIN
+      EXECUTE IMMEDIATE 'DELETE FROM ' || c_meta_owner || '.epf_batch WHERE batch_key LIKE :1'
+         USING p_part || '|%';
+   END part_done;
+
+   FUNCTION part_note(p_error IN VARCHAR2) RETURN VARCHAR2 IS
+      v_error VARCHAR2(4000) := REGEXP_REPLACE(p_error, '^ORA-[0-9]+: ', '');
+   BEGIN
+      IF p_error LIKE 'ORA-20850%' THEN
+         RETURN v_error;
+      ELSIF g_part_commits = 0 THEN
+         RETURN 'Rolled back: ' || p_error;
+      END IF;
+      RETURN 'What its ' || fmt(g_part_commits) || ' batches committed stays; a new run finishes the part: ' || p_error;
+   END part_note;
+
    -- The tables of a part in the loaded inventory that are on this database, and their rows.
    PROCEDURE slice_scope(p_key IN VARCHAR2, p_tables OUT NUMBER, p_rows OUT NUMBER) IS
    BEGIN
@@ -1050,6 +1864,12 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
       slice_scope(p_key, v_tables, v_rows);
       log_step('SLICE', p_key, NULL, 'BEGIN', v_tables, slice_tag(p_key));
       set_progress(p_key, CASE WHEN p_apply THEN 'anonymizing' ELSE 'counting' END, v_tables, v_rows);
+      g_hold         := NULL;
+      g_part_resumed := FALSE;
+      g_part_commits := 0;
+      g_part_changed := 0;
+      g_part_pending := 0;
+      g_part_kept    := 0;
       v_start := DBMS_UTILITY.GET_TIME;
       BEGIN
          IF slice_masked(p_key) THEN
@@ -1061,10 +1881,16 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
          WHEN OTHERS THEN
             v_code := SQLCODE;
             v_error := SQLERRM;
-            -- An application error of a part is its refusal (nothing of it was changed);
-            -- any other error is a failure, said with where it came from.
-            log_step('SLICE', p_key, NULL,
-                     CASE WHEN v_code BETWEEN -20999 AND -20000 THEN 'BLOCK' ELSE 'ERROR' END, NULL,
+            -- A stop asked for, between two batches: STOPPED. An application
+            -- error of a part before it committed anything is its refusal;
+            -- any other error is a failure, said with where it came from. The
+            -- rows: those its committed batches changed, which stay; its rule
+            -- KEPT when batches of the part stay, this run's or an earlier
+            -- one's (a new run finishes it), else the part is undone.
+            log_step('SLICE', p_key, CASE WHEN g_part_commits > 0 OR g_part_resumed THEN 'KEPT' END,
+                     CASE WHEN v_code = c_stopped THEN 'STOPPED'
+                          WHEN v_code BETWEEN -20999 AND -20000 AND g_part_commits = 0 THEN 'BLOCK'
+                          ELSE 'ERROR' END, g_part_kept,
                      REGEXP_REPLACE(v_error, '^ORA-[0-9]+: ', '')
                      || CASE WHEN v_code NOT BETWEEN -20999 AND -20000
                              THEN ' (' || REPLACE(RTRIM(REGEXP_REPLACE(DBMS_UTILITY.FORMAT_ERROR_BACKTRACE,

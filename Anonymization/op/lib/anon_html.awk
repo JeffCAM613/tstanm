@@ -133,7 +133,7 @@ function column_figures(it,   name, lname, phase, i, mine, o, lo, p, q, inner, c
         CF_STATUSES = CF_STATUSES toupper(ST_STATUS[i]) ","
         CF_NSTATUSES++
         if (ST_STATUS[i] == "REVIEW") { CF_REVIEW += ST_ROWS[i]; continue }
-        if (ST_STATUS[i] == "OK" || ST_STATUS[i] == "DRYRUN") { CF_ROWS += ST_ROWS[i]; CF_X += ST_X[i] }
+        if (ST_STATUS[i] == "OK" || ST_STATUS[i] == "DRYRUN" || ST_STATUS[i] == "STOPPED" || ST_STATUS[i] == "ERROR") { CF_ROWS += ST_ROWS[i]; CF_X += ST_X[i] }
         CF_MS += ST_MS[i]
     }
     rank["FAIL"] = 5; rank["REVIEW"] = 4; rank["DISABLED"] = 3; rank["WARN"] = 2; rank["PASS"] = 1; rank["SKIP"] = 0; rank["INFO"] = 0
@@ -213,14 +213,14 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
     } else if (status == "FAILED") {
         class = "bad"; badge = "Failed"
         if (FIG_ROWS > 0 && !dry) {
-            lead = "<strong>The run failed after " fmt_count(FIG_ROWS) " rows were changed.</strong> Each table or column is its own transaction: nothing is half done, and the triggers of OP were enabled again. A new run resumes with the same translations. Exit code 1."
+            lead = "<strong>The run failed after " fmt_count(FIG_ROWS) " rows were changed.</strong> Each table or column is committed once done, a big table batch by batch, and the triggers of OP were enabled again. A new run finishes what is left, with the same translations. Exit code 1."
         } else {
             lead = "<strong>The run failed.</strong> Nothing in OP was changed. Exit code 1."
         }
     } else if (status == "STOPPED") {
         class = "warn"; badge = "Stopped"
         if (FIG_ROWS > 0 && !dry) {
-            lead = "<strong>Stopped on request, after " fmt_count(FIG_ROWS) " rows were changed.</strong> Every table or column done is complete, and the triggers of OP were enabled again. A new run resumes from there with the same translations. Exit code 5."
+            lead = "<strong>Stopped on request, after " fmt_count(FIG_ROWS) " rows were changed.</strong> Every table or column done is complete, a big table stopped between two batches keeps the batches done, and the triggers of OP were enabled again. A new run resumes from there with the same translations. Exit code 5."
         } else {
             lead = "<strong>Stopped on request.</strong> Nothing was changed. Exit code 5."
         }
@@ -468,6 +468,7 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
         inner = inner table_row(cells4("Master bank details", bank_word[toupper(m["mask_bank_account_details"])], "", ""), "")
         inner = inner table_row(cells4("Transaction IBAN/RIB", bank_word[toupper(m["mask_transaction_bank_details"])], "", ""), "") table_end()
         options = "APPROVE_STRUCTURE_ONLY_ACCOUNTS=" m["approve_structure_only_accounts"] ", PARALLEL_DEGREE=" m["parallel_degree"] \
+                  ", BATCH_SIZE=" m["batch_size"] ", BATCH_MIN_ROWS=" m["batch_min_rows"] \
                   ", FAIL_ON_MISSING_OBJECT=" m["fail_on_missing_object"] ", CUSTOM_INVENTORY=" m["custom_inventory"] \
                   " (" m["inventory_site"] " items)"
         cards[++ncards] = card("Switches", inner "<div class=\"muted\">From " CONFIG_TEXT ". Also: " html(options) ".</div>")

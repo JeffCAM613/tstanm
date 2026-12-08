@@ -10,7 +10,8 @@
 -- Drops the ten packages of the tool from OPPAYMENTS and revokes the
 -- privileges the tool gave OPPAYMENTS: every one it holds on objects of
 -- ANON_META, and those anon_meta.epf_grant lists (SYS.DBMS_CRYPTO, the OP
--- tables part 60 reads). A privilege OPPAYMENTS held before the tool stays.
+-- tables part 60 reads, the views the batches are sized from). A privilege
+-- OPPAYMENTS held before the tool stays.
 -- ANON_META keeps the runs, their checks and their maps: the record of what
 -- was done to this copy. A next run installs the tool again.
 --

@@ -19,19 +19,25 @@
 --                    version, error
 --   ANON_R_CONFIG    the run's bank-details answer, as recorded (JSON)
 --   ANON_R_CHECK     as plan.sql's ANON_CHECK
---   ANON_R_SLICE     part, DONE | SKIPPED | BLOCK | ERROR | BEGUN | NOT_RUN,
---                    tables, rows (a dry run: values to change; a run: 0 for a
---                    part that did not end DONE - it was undone), ms, the run
---                    that did it (SKIPPED), message (BLOCK and ERROR)
+--   ANON_R_SLICE     part, DONE | SKIPPED | BLOCK | STOPPED | ERROR | BEGUN |
+--                    NOT_RUN, tables, rows (a dry run: values to change; a
+--                    run, for a part that did not end DONE: the rows its
+--                    committed batches changed, 0 when it was undone - none
+--                    known for BEGUN), ms, the run that did it (SKIPPED),
+--                    message (BLOCK, STOPPED and ERROR), kept: Y when the part
+--                    did not end DONE and what its batches committed - this
+--                    run's or an earlier one's - stays (a new run finishes
+--                    it), else N
 --   ANON_R_TABLES    tables changed (a dry run: tables with something to change)
 --   ANON_R_ITEM      seq, table, column, rule, category, source,
 --                    HERE | NO_TABLE | NO_COLUMN, the part that works on it
 --                    (none: a KEEP row)
 --   ANON_R_STEP      step id, phase, status, rows, , ms, object, message: the
 --                    work of each part (its phase is the part: A3 ... CONFIG),
---                    the SLICE rows of the parts, the triggers, the REVIEW
---                    columns, and every ERROR, BLOCK, REVIEW, INCOMPLETE or
---                    WARN row
+--                    the SLICE rows of the parts, the triggers, the batches
+--                    (their settings, an undo that could not hold one), the
+--                    REVIEW columns, and every ERROR, BLOCK, REVIEW,
+--                    INCOMPLETE, WARN or STOPPED row
 --   ANON_R_TRIGGERS  UPDATE triggers of OPPAYMENTS enabled now, disabled by
 --                    the run, enabled again by it
 --   ANON_R_UNCLASSIFIED        table, column, type: a text or LOB column of
@@ -64,6 +70,7 @@ DECLARE
    s_status  t_txt;
    s_by      t_txt;
    s_msg     t_txt;
+   s_kept    t_txt;
    s_tables  t_num;
    s_rows    t_num;
    s_ms      t_num;
@@ -172,8 +179,12 @@ BEGIN
             s_ms(v_key) := s.elapsed_ms;
             IF s.status = 'SKIPPED' THEN
                s_by(v_key) := REGEXP_SUBSTR(s.message, 'E-[0-9]+');
-            ELSIF s.status IN ('BLOCK', 'ERROR') THEN
+            ELSIF s.status IN ('BLOCK', 'STOPPED', 'ERROR') THEN
                s_msg(v_key) := s.message;
+            END IF;
+            -- A part that stopped or failed: the rows its committed batches changed.
+            IF s.status IN ('STOPPED', 'ERROR') THEN
+               s_rows(v_key) := NVL(s.rows_affected, 0);
             END IF;
          END IF;
          put('ANON_R_STEP|' || s.step_id || '|SLICE|' || s.status || '|' || s.rows_affected || '||' || s.elapsed_ms
@@ -195,8 +206,8 @@ BEGIN
          put('ANON_R_STEP|' || s.step_id || '|' || v_part || '|' || s.status || '|' || s.rows_affected
              || '||' || NVL(s.elapsed_ms, ms_of(s.message)) || '|' || clean(s.object_name)
              || '|' || CASE WHEN s.status NOT IN ('OK', 'DRYRUN') THEN clean(s.message) END);
-      ELSIF s.phase IN ('TRIGGERS', 'REVIEW_CHECK')
-            OR s.status IN ('ERROR', 'BLOCK', 'REVIEW', 'INCOMPLETE', 'WARN') THEN
+      ELSIF s.phase IN ('TRIGGERS', 'REVIEW_CHECK', 'BATCHES')
+            OR s.status IN ('ERROR', 'BLOCK', 'REVIEW', 'INCOMPLETE', 'WARN', 'STOPPED') THEN
          put('ANON_R_STEP|' || s.step_id || '|' || s.phase || '|' || s.status || '|' || s.rows_affected
              || '||' || NVL(s.elapsed_ms, ms_of(s.message)) || '|' || clean(s.object_name)
              || '|' || CASE WHEN s.status NOT IN ('OK', 'DRYRUN') THEN clean(s.message) END);
@@ -219,11 +230,31 @@ BEGIN
                s_tables(v_key) := NULL;
          END;
       END IF;
-      -- A part is one transaction: in a run, one that did not end DONE was
-      -- undone, and none of its rows changed. A dry run counts them all.
+      -- In a run, a part that did not end DONE keeps what its batches committed
+      -- (anon_meta.epf_batch holds their places until the part completes), and
+      -- the rest is undone: its rows are those its SLICE row gave (none known
+      -- for BEGUN, its session lost). A dry run counts them all.
+      s_kept(v_key) := 'N';
       IF NOT v_dry AND (NOT s_status.EXISTS(v_key) OR s_status(v_key) <> 'DONE') THEN
-         s_rows(v_key) := 0;
-      ELSE
+         IF s_status.EXISTS(v_key) AND s_status(v_key) IN ('STOPPED', 'ERROR', 'BEGUN') THEN
+            BEGIN
+               EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM anon_meta.epf_batch WHERE batch_key LIKE :1 AND ROWNUM = 1'
+                  INTO v_n USING v_key || '|%';
+            EXCEPTION
+               WHEN OTHERS THEN
+                  v_n := 0;   -- a metadata schema of before the batches
+            END;
+            IF v_n > 0 OR s_status(v_key) = 'STOPPED' THEN
+               s_kept(v_key) := 'Y';
+            END IF;
+         END IF;
+         IF s_status.EXISTS(v_key) AND s_status(v_key) IN ('STOPPED', 'ERROR') AND s_kept(v_key) = 'Y' THEN
+            NULL;   -- the rows of its SLICE row
+         ELSE
+            s_rows(v_key) := 0;
+         END IF;
+      END IF;
+      IF v_dry OR (s_status.EXISTS(v_key) AND s_status(v_key) = 'DONE') OR s_rows(v_key) > 0 THEN
          v_t := v_tabs.FIRST;
          WHILE v_t IS NOT NULL LOOP
             IF SUBSTR(v_t, 1, LENGTH(v_key) + 1) = v_key || '|' THEN
@@ -237,7 +268,8 @@ BEGIN
           || '|' || s_tables(v_key) || '|' || s_rows(v_key)
           || '|' || CASE WHEN s_ms.EXISTS(v_key) THEN s_ms(v_key) END
           || '|' || CASE WHEN s_by.EXISTS(v_key) THEN s_by(v_key) END
-          || '|' || CASE WHEN s_msg.EXISTS(v_key) THEN clean(s_msg(v_key)) END);
+          || '|' || CASE WHEN s_msg.EXISTS(v_key) THEN clean(s_msg(v_key)) END
+          || '|' || s_kept(v_key));
    END LOOP;
    put('ANON_R_TABLES|' || v_changed);
 

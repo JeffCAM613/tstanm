@@ -1,6 +1,6 @@
 # OP Anonymization - Technical Guide
 
-**KTP Payment Factory - OP schema - version 0.5.0**
+**KTP Payment Factory - OP schema - version 0.5.1**
 
 Everything needed to understand, operate, maintain and extend the tool. For the shorter
 run-it-and-go instructions, read the *OP Anonymization - User Guide*.
@@ -293,8 +293,36 @@ In this order:
 3. **Labels and attributes** (`DESCRIPTION`, `SELF_CODE`), one statement per table, rule and owner
    category.
 
-Each statement is its own transaction. Tables at or above 100,000 rows get a `PARALLEL` hint
-(`PARALLEL_DEGREE`).
+Each statement is its own transaction - over a big table, a transaction per batch (below). Tables
+at or above 100,000 rows get a `PARALLEL` hint (`PARALLEL_DEGREE`).
+
+### Batches
+
+`run_change` runs every change. Over a table of `BATCH_MIN_ROWS` rows or more (default 100,000, by
+the optimizer statistics; without them, its blocks times 200) it runs the statement once per range
+of the table's blocks - `t.ROWID BETWEEN` the first row of the range's first block and the last row
+of its last, from `dba_extents` in rowid order, one object (partition) at a time - with the hint
+`ROWID(t)`, and commits after each. A batch costs at most what three budgets allow, read once per
+run (`set_batches`, logged as a `BATCHES` step): **undo** a quarter of the undo tablespace (its data
+files, at `maxbytes` when they autoextend), **redo** half the smallest online log (`v$log`), **time**
+60 seconds. Each batch measures what it cost - the undo of the run's transaction
+(`v$transaction.used_ublk`) per changed row, the redo of the session (`v$mystat`), the seconds - and
+the next one is the most blocks all three budgets allow: the first at most 1,024, each up to four
+times the one before, none below 8. `BATCH_SIZE=<n>` replaces the redo and time budgets with about
+*n* rows a batch; the undo budget stays.
+
+`ORA-30036` on a batch: Oracle has undone that batch only. The same range is done again a quarter as
+big, and the undo budget is a quarter from then on. Below 8 blocks the error ends the run FAILED.
+
+Between two batches the engine reads the stop request, as before each item. A column stopped or
+failed between two batches keeps what its batches committed; the next run applies it again, and a
+row already changed is not changed again (section 11). `10_create_metadata_schema.sql` grants OP
+read access to the views above; without `dba_extents` a big table is changed in one statement, as
+before.
+
+`run/tune.sql ON`, as SYS, sets `undo_retention` to 60 seconds for the run, so that each batch can
+reuse the undo the batches before it released; `OFF` puts the value it found back once the work has
+ended, however it ended (both through the SYS session, recorded in `report.txt`).
 
 ### The structure tree
 
@@ -346,7 +374,7 @@ the environment of a process it starts.
 | Session | Connected as | Runs |
 |---|---|---|
 | test | SYS, then OP | `run/session.sql`: what the connection reaches |
-| SYS | SYS | `10_create_metadata_schema.sql` |
+| SYS | SYS | `10_create_metadata_schema.sql`; `run/tune.sql` ON before the work, OFF after it |
 | worker | OP, kept open | `30_install_engine.sql`, `run/engine.sql`, the inventory, `21_validate_inventory.sql`, `run/inventory.sql`, then `run/start.sql`, `run/plan.sql`, and `run/count.sql` (a dry run) or `run/record.sql` and `run/apply.sql` (a run) |
 | monitor | OP, kept open | `run/poll.sql` about every two seconds; `run/stop.sql` on Ctrl+C; `run/results.sql` at the end |
 | verifier | OP | `verify_op_coverage.sql` (a run) |
@@ -390,9 +418,10 @@ of tables and columns, only - never an identifier.
 | `plan.sql` | `preflight`; a refusal ends the run REFUSED | `ANON_RESULT`, `ANON_CHECK`, `ANON_IDENTITIES`, `ANON_SCOPE`, `ANON_ESTIMATE` |
 | `count.sql` | The dry run's work | `ANON_RESULT` |
 | `record.sql` | `generate_code_map` | `ANON_RESULT` |
-| `apply.sql` | Triggers off, `apply_inventory`, triggers on - on every way out | `ANON_RESULT` |
+| `apply.sql` | `set_batches` (`BATCH_SIZE`, `BATCH_MIN_ROWS`), triggers off, `apply_inventory`, triggers on - on every way out | `ANON_RESULT` |
+| `tune.sql` | ON: `undo_retention` 60 s for the work; OFF: the value it found, back (as SYS) | `ANON_TUNE` |
 | `finish.sql` | Ends a run that does not go on: CANCELLED, STOPPED | `ANON_RESULT` |
-| `poll.sql` | One look at a run | `ANON_STEP`, `ANON_PROGRESS`, `ANON_LONGOP`, `ANON_RUNSTATE`, `ANON_VERIFY` |
+| `poll.sql` | One look at a run | `ANON_STEP`, `ANON_PROGRESS`, `ANON_LONGOP`, `ANON_BATCH`, `ANON_RUNSTATE`, `ANON_VERIFY` |
 | `stop.sql` | Asks a run to stop | `ANON_STOP` |
 | `results.sql` | The figures of a run | `ANON_R_...` |
 | `recover.sql` | Ends a run whose session was lost, unless that session still works; enables the triggers of OP when the run left them disabled | `ANON_RECOVER` |
@@ -437,7 +466,11 @@ engine also writes, as it goes, in autonomous transactions that a second session
 
 The live line of each kind of work shows its bar, the items done, the object with the percentage of
 its long statement, the rows so far, and the time left - from the weighed progress, once there is
-enough of it to say.
+enough of it to say. A table changed in batches has no long statement to follow: `anon_progress`
+holds its batch (`batch_no`, `batch_about`, `batch_rows`, `batch_blocks`, `batch_done`,
+`batch_started`, `batch_at`), and `poll.sql` gives the percentage of its blocks done and the time
+left at the pace of its batches (`ANON_LONGOP`), and the batch itself (`ANON_BATCH`): the line then
+reads `histo_reglement.compte 45%, batch 12 of ~40`.
 
 `tests\manual\monitor_op_progress.sql` gives a DBA the same view from SQL\*Plus.
 
@@ -454,9 +487,9 @@ checks found it unsafe; `CANCELLED` when it was not confirmed; `STOPPED` when it
 
 The wrapper reads Ctrl+C as a key while sessions work. During the work it sends `run/stop.sql`
 through the monitor session, which sets `anon_run.stop_requested`; the engine reads it before each
-table or column (`check_stop`) and raises `ORA-20018`. `apply.sql` then enables the triggers again and
-ends the run STOPPED. Before the work, the wrapper ends the run STOPPED itself once the step under way
-returns. The exit code is 5.
+table or column (`check_stop`), and between two batches of a big table, and raises `ORA-20018`.
+`apply.sql` then enables the triggers again and ends the run STOPPED. Before the work, the wrapper
+ends the run STOPPED itself once the step under way returns. The exit code is 5.
 
 On Linux, Ctrl+C is the SIGINT the wrapper receives - SIGTERM, from `kill`, is taken the same way -
 and `sqlplus` never receives it (section 8). A SIGHUP, when the terminal closes, stops nothing: the
@@ -484,8 +517,9 @@ regenerated, so a new run converges on the same result whether the previous one 
 | `DESCRIPTION` / `SELF_CODE` | They match values that differ from the owner's replacement |
 | Identities | Captured once; a row already renamed is read back to its original through its own domain's translation |
 
-There is no checkpoint: the whole inventory is applied again. That is correct whatever changed in
-between, at the cost of reading every table again.
+There is no checkpoint: the whole inventory is applied again - a column stopped between two batches
+too, from its first block. That is correct whatever changed in between, at the cost of reading
+every table again.
 
 ---
 
@@ -569,7 +603,7 @@ value is ever dropped.
 | `anon_run` | One row per run: mode, status, times, switches (`config_json`), counts found (`dataset_json`), `tool_version`, `stop_requested`, `error_text` |
 | `anon_run_setting` | The three switches of each category, per run |
 | `anon_step_log` | One row per inventory item per run, numbered by `step_id`: phase, object, status, rows, rows given an X_ value, milliseconds, message |
-| `anon_progress` | Where a run is now (section 10) |
+| `anon_progress` | Where a run is now, and the batch of a big table (section 10) |
 | `anon_check` | The checks of each run (section 9) |
 | `field_baseline` | The NULL counts of attribute columns before a run masks them |
 | `verify_result`, `verify_key` | The latest verification, and its scratch table |
@@ -716,11 +750,11 @@ The application's schema objects are never renamed. Its French vocabulary:
 | `ORA-20011` | `preflight` | Checks found the run unsafe. **Nothing was changed.** The run ends REFUSED |
 | `ORA-20012` | `preflight` | Inventory items missing and `FAIL_ON_MISSING_OBJECT=y`. Nothing was changed |
 | `ORA-20013` | `preflight` | The identity tables are not shaped as expected - usually the wrong database. Nothing was changed |
-| `ORA-20014` | `configure` | A switch is neither y nor n, or `PARALLEL_DEGREE` is not a number |
+| `ORA-20014` | `configure`, `set_batches` | A switch is neither y nor n, or `PARALLEL_DEGREE`, `BATCH_SIZE` or `BATCH_MIN_ROWS` is not a number |
 | `ORA-20015` | engine | A category not valid for its rule reached the engine (the validation should have stopped it) |
 | `ORA-20016` | `preflight` | An identifier is longer than the 80 characters `anon_meta` records. Nothing was changed |
 | `ORA-20017` | engine | A `NOT NULL` column that is not text can be neither emptied nor masked |
-| `ORA-20018` | engine | The run was asked to stop, and stopped between two columns (STOPPED) |
+| `ORA-20018` | engine | The run was asked to stop, and stopped between two columns, or two batches of a big table (STOPPED) |
 | `ORA-20019` | `request_stop` | The run to stop is not running |
 | `ORA-20020` | validation | The inventory is empty |
 | `ORA-20021` | validation | Inventory rows that cannot be applied as written; they are listed |
@@ -736,6 +770,7 @@ The application's schema objects are never renamed. Its French vocabulary:
 | `ORA-03113: end-of-file` | The server process died |
 | `ORA-01407` | A column refused NULL: handled with the marker |
 | `ORA-00054` | A table is held by another session |
+| `ORA-30036` | The undo tablespace is full. A batch is done again a quarter as big; the run fails only when a batch of 8 blocks cannot be held (other sessions hold the undo) |
 
 ---
 

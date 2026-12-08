@@ -218,7 +218,9 @@ EPF Anonymization
   get synthetic ones, references a replacement of the same shape, free text
   and bank details are emptied, labels and user names anonymized, settings
   made inert. What is covered is listed in config\inventory_epf.csv. The
-  work is done in nine parts, each one a transaction of its own.
+  work is done in nine parts, each one a transaction of its own; a big table
+  is changed in batches, each committed (BATCH_SIZE, BATCH_MIN_ROWS of
+  config\anonymization_epf.ini).
 
 Usage
   run_epf_anonymization.bat
@@ -276,9 +278,10 @@ Every run, dry runs included, leaves a folder in epf\logs:
   manifest.txt   the run in key=value lines
   inventory.sql  the inventory as it was loaded
 
-Ctrl+C asks the run to stop once the part it works on is done; it enables
-the triggers of OPPAYMENTS again and ends. A new run resumes from the first
-part not done. Closing the window instead is not safe.
+Ctrl+C asks the run to stop once the part it works on is done, or between
+two batches of a big table (they stay committed); it enables the triggers of
+OPPAYMENTS again and ends. A new run resumes from the first part not done,
+after its last batch. Closing the window instead is not safe.
 
 Exit codes
   0  PASS - the run was verified complete; a dry run that completed
@@ -979,7 +982,7 @@ function Test-StopKey {
             $key = [Console]::ReadKey($true)
             if ($key.Key -eq [ConsoleKey]::C -and ($key.Modifiers -band [ConsoleModifiers]::Control)) {
                 if ($script:StopAsked) {
-                    Write-Out ' Stop already asked for: the run stops once the part it works on is done.' 'Yellow'
+                    Write-Out ' Stop already asked for: the run stops once the part or batch it works on is done.' 'Yellow'
                 } else {
                     $script:StopAsked = $true
                     Request-Stop
@@ -1075,7 +1078,7 @@ function Request-Stop {
     if ($state.DryRun) {
         Write-Out ' Ctrl+C: the dry run stops once the part it counts is done.' 'Yellow'
     } else {
-        Write-Out ' Ctrl+C: the run stops once the part it works on is done, then enables the triggers of OPPAYMENTS again.' 'Yellow'
+        Write-Out ' Ctrl+C: the run stops once the part or batch it works on is done, then enables the triggers of OPPAYMENTS again.' 'Yellow'
     }
     if ($null -eq $state.Monitor) {
         Write-Out (' The monitor session is not available: run epf\sql\run\stop.sql ' + $state.RunId + ' as SYS to stop it.') 'Yellow'
@@ -1106,7 +1109,7 @@ function Update-LiveView {
         return
     }
     $monitor = $state.Monitor
-    $poll = [pscustomobject]@{ Progress = $null; LongOp = $null; Verify = @{} }
+    $poll = [pscustomobject]@{ Progress = $null; LongOp = $null; Batch = $null; Verify = @{} }
     # poll.sql returns 500 rows of the log at most: read on until it is
     # caught up.
     $batch = 500
@@ -1181,6 +1184,12 @@ function Read-PollLines {
         } elseif ($line.StartsWith('ANON_LONGOP|', [StringComparison]::Ordinal)) {
             $f = $line.Split([char[]]@('|'), 4)
             if ($f.Count -eq 4) { $Poll.LongOp = [pscustomobject]@{ Pct = (ConvertTo-Number $f[1]); Left = (ConvertTo-Number $f[2]); Operation = $f[3] } }
+        } elseif ($line.StartsWith('ANON_BATCH|', [StringComparison]::Ordinal)) {
+            # A big table changed in batches (or its hashes by pages): the
+            # batch under way, about how many, and the rows they have changed
+            # so far (not logged yet).
+            $f = $line.Split([char[]]@('|'), 4)
+            if ($f.Count -eq 4) { $Poll.Batch = [pscustomobject]@{ No = (ConvertTo-Number $f[1]); About = (ConvertTo-Number $f[2]); Rows = (ConvertTo-Number $f[3]) } }
         } elseif ($line.StartsWith('ANON_VERIFY|', [StringComparison]::Ordinal)) {
             $f = $line.Split('|')
             if ($f.Count -ge 3) { $Poll.Verify[$f[1]] = ConvertTo-Number $f[2] }
@@ -1232,7 +1241,7 @@ function Write-Manifest {
     $m.Add('connect=' + $State.Tns)
     $m.Add('tablespace_data=' + $State.Settings['TABLESPACE_DATA'])
     $m.Add('tablespace_index=' + $State.Settings['TABLESPACE_INDEX'])
-    foreach ($key in @('MASK_TRANSACTION_BANK_DETAILS', 'EPF_CUSTOM_INVENTORY')) {
+    foreach ($key in @('MASK_TRANSACTION_BANK_DETAILS', 'BATCH_SIZE', 'BATCH_MIN_ROWS', 'EPF_CUSTOM_INVENTORY')) {
         $m.Add($key.ToLowerInvariant() + '=' + $State.Settings[$key])
     }
     $m.Add('tune=' + $(if ($State.TuneOn) { 'y' } else { 'n' }))
@@ -1325,6 +1334,24 @@ function Get-Settings {
     if ([string]$s['EPF_CUSTOM_INVENTORY'] -match '[\\/:]') {
         Exit-Tool $script:ExitError ('EPF_CUSTOM_INVENTORY names a file in config\, not a path: "' + $s['EPF_CUSTOM_INVENTORY'] + '".')
     }
+    # Big tables are changed in batches (30_install_engine.sql, set_batches):
+    # BATCH_SIZE the rows a batch reads (auto: sized as they go), for a table
+    # of BATCH_MIN_ROWS rows or more.
+    if (-not (Test-Given $s 'BATCH_SIZE')) { $s['BATCH_SIZE'] = 'auto' }
+    if (-not (Test-Given $s 'BATCH_MIN_ROWS')) { $s['BATCH_MIN_ROWS'] = '100000' }
+    $value = ([string]$s['BATCH_SIZE']).Trim()
+    if ($value -eq 'auto' -or $value -match '^0{1,12}$') {
+        $s['BATCH_SIZE'] = 'auto'
+    } elseif ($value -match '^[0-9]{1,12}$') {
+        $s['BATCH_SIZE'] = [string][long]$value
+    } else {
+        Exit-Tool $script:ExitError ('BATCH_SIZE must be auto (or blank) or a whole number of rows, not "' + $s['BATCH_SIZE'] + '".')
+    }
+    $value = ([string]$s['BATCH_MIN_ROWS']).Trim()
+    if ($value -notmatch '^[0-9]{1,12}$') {
+        Exit-Tool $script:ExitError ('BATCH_MIN_ROWS must be a whole number of rows, not "' + $s['BATCH_MIN_ROWS'] + '".')
+    }
+    $s['BATCH_MIN_ROWS'] = [string][long]$value
     return $s
 }
 
@@ -1887,10 +1914,10 @@ function Invoke-RunSteps {
 
     # 3. The work.
     Start-FlowStep 'APPLY'
-    if ($script:StopKeys) { Write-FlowNote 'Ctrl+C stops safely once the part it works on is done. Do not close this window.' 'DarkGray' }
+    if ($script:StopKeys) { Write-FlowNote 'Ctrl+C stops safely once the part or batch it works on is done. Do not close this window.' 'DarkGray' }
     $State.Working = $true
     $State.Worked = $true
-    $lines = Invoke-Worker @((Get-ScriptLine (Join-Path $script:RunSqlDir 'apply.sql')))
+    $lines = Invoke-Worker @((Get-ScriptLine (Join-Path $script:RunSqlDir 'apply.sql') @($State.Settings['BATCH_SIZE'], $State.Settings['BATCH_MIN_ROWS'])))
     $State.Working = $false
     Update-LiveView
     $result = Get-ScriptResult $lines

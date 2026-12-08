@@ -477,15 +477,18 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_refs AS
             CONTINUE;
          END IF;
          v_start := DBMS_UTILITY.GET_TIME;
-         EXECUTE IMMEDIATE
-            'MERGE INTO ' || c_epf_owner || '.' || e.tab || ' tt'
-            || ' USING (SELECT /*+ LEADING(x) USE_HASH(t) NO_MERGE(x) */ t.ROWID rid, x.dst'
+         -- In batches on a big table (epf_anon_engine.run_batched): a replacement is no
+         -- original, so a run that stopped goes on where its batches ended. The range
+         -- bounds the source and the target both.
+         v_rows := epf_anon_engine.run_batched('REFS|' || e.tab || '|' || e.col || '|' || p_dom, e.tab,
+                      LOWER(e.tab || '.' || e.col),
+               'MERGE INTO ' || c_epf_owner || '.' || e.tab || ' tt'
+            || ' USING (SELECT /*+ LEADING(x) USE_HASH(t) NO_MERGE(x) {ROWID:t} */ t.ROWID rid, x.dst'
             || '         FROM (' || changed_sql(p_dom) || ') x'
             || '         JOIN ' || c_epf_owner || '.' || e.tab || ' t ON t.' || e.col || ' = x.src_value'
-            || '        WHERE (' || e.cond || ')) u'
-            || ' ON (tt.ROWID = u.rid)'
-            || ' WHEN MATCHED THEN UPDATE SET tt.' || e.col || ' = u.dst';
-         v_rows := SQL%ROWCOUNT;
+            || '        WHERE (' || e.cond || '){RANGE:t}) u'
+            || ' ON (tt.ROWID = u.rid{RANGE:tt})'
+            || ' WHEN MATCHED THEN UPDATE SET tt.' || e.col || ' = u.dst');
          log_step(p_run_id, 'REF_APPLY', LOWER(e.tab || '.' || e.col) || ' ' || e.dom, 'OK', v_rows,
                   seconds_since(v_start));
       END LOOP;
@@ -543,16 +546,19 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_refs AS
    -- The payment hash covers EXTERNAL_ID and END_TO_END_ID, the bulk hash covers
    -- the bulk EXTERNAL_ID and chains its payments' hashes. Payments use
    -- GetPaymentHash's formula without its two committed OP.SPEC_TRT_LOG rows per
-   -- call (as E2b does); other tables use the application's data hash.
+   -- call (as E2b does); other tables use the application's data hash. By pages
+   -- of 500 primary keys, each committed on a big table (epf_anon_engine.page_done): a run
+   -- stopped here goes on after the last page.
    PROCEDURE refresh_hashes(p_run_id IN NUMBER) IS
-      TYPE t_cursor IS REF CURSOR;
       TYPE t_ids IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
       TYPE t_hashes IS TABLE OF VARCHAR2(128) INDEX BY PLS_INTEGER;
-      v_cursor  t_cursor;
+      c_first   CONSTANT NUMBER := -1E125;
       v_ids     t_ids;
       v_hashes  t_hashes;
       v_char    VARCHAR2(32767);
       v_rows    NUMBER;
+      v_read    NUMBER;
+      v_last    NUMBER;
       v_skipped NUMBER;
       v_failed  NUMBER := 0;
       v_start   PLS_INTEGER;
@@ -561,10 +567,13 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_refs AS
       IF 'PAYMENT' MEMBER OF g_tables THEN
          v_start := DBMS_UTILITY.GET_TIME;
          v_rows := 0;
+         v_read := 0;
          v_skipped := 0;
-         OPEN v_cursor FOR 'SELECT payment_id FROM ' || c_epf_owner || '.payment';
+         v_last := epf_anon_engine.page_from('REFS|HASH|PAYMENT', 'PAYMENT');
          LOOP
-            FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+            EXECUTE IMMEDIATE 'SELECT payment_id FROM ' || c_epf_owner || '.payment WHERE payment_id > :1'
+                           || ' ORDER BY payment_id FETCH FIRST 500 ROWS ONLY'
+               BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
             EXIT WHEN v_ids.COUNT = 0;
             v_hashes.DELETE;
             FOR i IN 1 .. v_ids.COUNT LOOP
@@ -584,8 +593,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_refs AS
                   AND v_hashes(i) IS NOT NULL
                   AND NVL(hashcode, CHR(0)) <> v_hashes(i);
             v_rows := v_rows + SQL%ROWCOUNT;
+            v_read := v_read + v_ids.COUNT;
+            v_last := v_ids(v_ids.COUNT);
+            epf_anon_engine.page_done('REFS|HASH|PAYMENT', 'payment hashes', v_last, v_read, v_rows);
          END LOOP;
-         CLOSE v_cursor;
+         epf_anon_engine.page_end('REFS|HASH|PAYMENT');
          log_step(p_run_id, 'REF_HASH', 'PAYMENT', 'OK', v_rows,
                   'no_characteristic=' || v_skipped || ' ' || seconds_since(v_start));
       END IF;
@@ -593,9 +605,12 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_refs AS
       IF 'BULK_PAYMENT' MEMBER OF g_tables THEN
          v_start := DBMS_UTILITY.GET_TIME;
          v_rows := 0;
-         OPEN v_cursor FOR 'SELECT bulk_payment_id FROM ' || c_epf_owner || '.bulk_payment';
+         v_read := 0;
+         v_last := epf_anon_engine.page_from('REFS|HASH|BULK_PAYMENT', 'BULK_PAYMENT');
          LOOP
-            FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+            EXECUTE IMMEDIATE 'SELECT bulk_payment_id FROM ' || c_epf_owner || '.bulk_payment WHERE bulk_payment_id > :1'
+                           || ' ORDER BY bulk_payment_id FETCH FIRST 500 ROWS ONLY'
+               BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
             EXIT WHEN v_ids.COUNT = 0;
             v_hashes.DELETE;
             FOR i IN 1 .. v_ids.COUNT LOOP
@@ -608,14 +623,18 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_refs AS
                   AND v_hashes(i) IS NOT NULL
                   AND NVL(hashcode, CHR(0)) <> v_hashes(i);
             v_rows := v_rows + SQL%ROWCOUNT;
+            v_read := v_read + v_ids.COUNT;
+            v_last := v_ids(v_ids.COUNT);
+            epf_anon_engine.page_done('REFS|HASH|BULK_PAYMENT', 'bulk_payment hashes', v_last, v_read, v_rows);
          END LOOP;
-         CLOSE v_cursor;
+         epf_anon_engine.page_end('REFS|HASH|BULK_PAYMENT');
          log_step(p_run_id, 'REF_HASH', 'BULK_PAYMENT', 'OK', v_rows, seconds_since(v_start));
       END IF;
 
       IF 'FILE_INTEGRATION' MEMBER OF g_tables AND table_has_hash('FILE_INTEGRATION') THEN
          v_start := DBMS_UTILITY.GET_TIME;
          v_rows := 0;
+         v_read := 0;
          v_skipped := 0;
          v_pk := pk_column('FILE_INTEGRATION');
          -- The application's data hash concatenates every column into a VARCHAR2(32000) and
@@ -624,10 +643,12 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_refs AS
          EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM ' || c_epf_owner || '.file_integration WHERE '
             || c_hash_size_sql || ' > ' || c_hash_max_chars
             INTO v_skipped;
-         OPEN v_cursor FOR 'SELECT ' || v_pk || ' FROM ' || c_epf_owner || '.file_integration WHERE '
-            || c_hash_size_sql || ' <= ' || c_hash_max_chars;
+         v_last := epf_anon_engine.page_from('REFS|HASH|FILE_INTEGRATION', 'FILE_INTEGRATION');
          LOOP
-            FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+            EXECUTE IMMEDIATE 'SELECT ' || v_pk || ' FROM ' || c_epf_owner || '.file_integration WHERE '
+                           || c_hash_size_sql || ' <= ' || c_hash_max_chars || ' AND ' || v_pk || ' > :1'
+                           || ' ORDER BY ' || v_pk || ' FETCH FIRST 500 ROWS ONLY'
+               BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
             EXIT WHEN v_ids.COUNT = 0;
             v_hashes.DELETE;
             FOR i IN 1 .. v_ids.COUNT LOOP
@@ -648,8 +669,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_refs AS
                   || ' AND :3 IS NOT NULL AND NVL(hashcode, CHR(0)) <> :4'
                   USING v_hashes(i), v_ids(i), v_hashes(i), v_hashes(i);
             v_rows := v_rows + SQL%ROWCOUNT;
+            v_read := v_read + v_ids.COUNT;
+            v_last := v_ids(v_ids.COUNT);
+            epf_anon_engine.page_done('REFS|HASH|FILE_INTEGRATION', 'file_integration hashes', v_last, v_read, v_rows);
          END LOOP;
-         CLOSE v_cursor;
+         epf_anon_engine.page_end('REFS|HASH|FILE_INTEGRATION');
          log_step(p_run_id, 'REF_HASH', 'FILE_INTEGRATION', 'OK', v_rows,
                   'hash_deferred_large_content=' || v_skipped || ' hash_failed=' || v_failed
                   || ' ' || seconds_since(v_start));
@@ -658,12 +682,6 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_refs AS
                      || ' the application function could not compute their hash, so they keep the hash they had');
          END IF;
       END IF;
-   EXCEPTION
-      WHEN OTHERS THEN
-         IF v_cursor%ISOPEN THEN
-            CLOSE v_cursor;
-         END IF;
-         RAISE;
    END refresh_hashes;
 
    PROCEDURE assert_run(p_run_id IN NUMBER, p_mode IN VARCHAR2) IS
@@ -718,14 +736,19 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_refs AS
    END rehearse;
 
    PROCEDURE apply_refs(p_run_id IN NUMBER) IS
+      v_code  PLS_INTEGER;
       v_error VARCHAR2(4000);
+      v_list  VARCHAR2(4000);
       v_start PLS_INTEGER := DBMS_UTILITY.GET_TIME;
    BEGIN
       assert_run(p_run_id, 'E2C_EXEC');
       load_entries;
       FOR i IN 1 .. g_tables.COUNT LOOP
-         EXECUTE IMMEDIATE 'LOCK TABLE ' || c_epf_owner || '.' || g_tables(i) || ' IN EXCLUSIVE MODE';
+         v_list := v_list || CASE WHEN i > 1 THEN ',' END || g_tables(i);
       END LOOP;
+      -- The maps a domain adds are committed with its first batch: a run that stopped
+      -- goes on with them.
+      epf_anon_engine.hold('REFS', v_list);
 
       load_op_numbers(p_run_id);
       FOR d IN 1 .. g_domains.COUNT LOOP
@@ -739,14 +762,17 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_refs AS
          END IF;
       END LOOP;
       refresh_hashes(p_run_id);
+      epf_anon_engine.part_done('REFS');
       COMMIT;
       log_step(p_run_id, 'APPLY', 'E2C REFS', 'OK', g_tables.COUNT,
                'References translated; hashes refreshed. ' || seconds_since(v_start));
    EXCEPTION
       WHEN OTHERS THEN
+         v_code := SQLCODE;
          v_error := SUBSTR(SQLERRM, 1, 4000);
          ROLLBACK;
-         log_step(p_run_id, 'APPLY', 'E2C REFS', 'ERROR', 0, 'Rolled back: ' || v_error);
+         log_step(p_run_id, 'APPLY', 'E2C REFS', CASE WHEN v_code = -20850 THEN 'STOPPED' ELSE 'ERROR' END, 0,
+                  epf_anon_engine.part_note(v_error));
          RAISE;
    END apply_refs;
 END epf_e2c_refs;

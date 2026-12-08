@@ -423,7 +423,9 @@ add_flow_step() {   # ID PHASE STATUS ROWS X MS RULE OBJECT MESSAGE
     # A kind that logs a row has begun: the kinds before it have ended.
     show_ended_kinds "$key"
     K_SEEN[$key]=1
-    if [ "$status" = OK ] || [ "$status" = DRYRUN ]; then
+    # A big table stopped or failed between two batches keeps the rows its
+    # batches committed: counted too.
+    if [ "$status" = OK ] || [ "$status" = DRYRUN ] || [ "$status" = STOPPED ] || [ "$status" = ERROR ]; then
         K_ROWS[$key]=$((K_ROWS[$key] + rows))
         K_X[$key]=$((K_X[$key] + x))
     fi
@@ -565,7 +567,7 @@ stage_words() {   # VAR poll|none
 # the kind of work in progress. Without a terminal it is written as a line
 # once a minute.
 show_flow_status() {   # poll|none
-    local text='' key longpct ppm part bar reached total count clock words left
+    local text='' key longpct ppm part bar reached total count clock words left rows about
     (( FLOW_ON && FLOW_OPEN )) || return 0
     if (( F_HEADER[FLOW_N - 1] )); then
         if [ "$1" != poll ] || (( ! P_HAS_PROGRESS )); then
@@ -612,8 +614,17 @@ show_flow_status() {   # poll|none
             text+=" . $P_OBJECT"
             (( longpct >= 0 )) && text+=" $longpct%"
         fi
-        if (( K_ROWS[$key] > 0 )); then
-            fmt_count count "${K_ROWS[$key]}"
+        # A big table changed in batches: the batch under way, and the rows
+        # its batches have committed with the rows logged.
+        rows=${K_ROWS[$key]}
+        if (( P_HAS_BATCH )); then
+            fmt_count count "$P_BATCH"
+            fmt_count about "$P_BATCH_ABOUT"
+            text+=", batch $count of ~$about"
+            rows=$((rows + P_BATCH_ROWS))
+        fi
+        if (( rows > 0 )); then
+            fmt_count count "$rows"
             text+=" . $count rows"
         fi
         if (( ppm >= 30000 && P_INPHASE >= 15 )); then

@@ -4,6 +4,10 @@
 -- Install after 10_create_metadata_schema.sql and 30_install_engine.sql.
 -- This package updates only the approved A3 PAYMENT and REF_BANK_ACCOUNT
 -- columns, then refreshes their hashes and affected BULK_PAYMENT hashes.
+-- A big table is changed in committed batches (epf_anon_engine.run_batched),
+-- the hashes by committed pages. A3 cannot be applied twice: a run that stopped
+-- goes on after its last batch, with the same statements and the maps it
+-- committed with its first batch.
 -- ============================================================================
 
 DEFINE meta_owner = &1
@@ -388,8 +392,10 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
       v_rows      NUMBER;
    BEGIN
       -- Map rows are uncommitted here, so stale zero-row stats can otherwise favor a Cartesian plan.
+      -- In batches (epf_anon_engine.run_batched), the range bounds the source and the target
+      -- both. A value replaced cannot be told from an original: exact.
       v_sql := 'MERGE INTO ' || c_epf_owner || '.' || v_table || ' t'
-            || ' USING (SELECT /*+ LEADING(t) USE_NL(m) INDEX(m PK_EPF_SYNTHETIC_MAP) */'
+            || ' USING (SELECT /*+ LEADING(t) USE_NL(m) INDEX(m PK_EPF_SYNTHETIC_MAP) {ROWID:t} */'
             || '                t.ROWID target_rowid, m.synthetic_value, m.synthetic_aux'
             || '          FROM ' || c_epf_owner || '.' || v_table || ' t'
             || '          JOIN ' || c_meta_owner || '.epf_synthetic_map m'
@@ -404,12 +410,12 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
             -- Skip outputs equal to the current value (e.g. whitespace-only text);
             -- DECODE compares NULLs as equal.
             || '           AND (DECODE(t.' || v_value_col || ', m.synthetic_value, 0, 1) = 1'
-            || '             OR DECODE(t.' || v_aux_col || ', m.synthetic_aux, 0, 1) = 1)) s'
-            || ' ON (t.ROWID = s.target_rowid)'
+            || '             OR DECODE(t.' || v_aux_col || ', m.synthetic_aux, 0, 1) = 1){RANGE:t}) s'
+            || ' ON (t.ROWID = s.target_rowid{RANGE:t})'
             || ' WHEN MATCHED THEN UPDATE SET t.' || v_value_col
             || ' = s.synthetic_value, t.' || v_aux_col || ' = s.synthetic_aux';
-      EXECUTE IMMEDIATE v_sql;
-      v_rows := SQL%ROWCOUNT;
+      v_rows := epf_anon_engine.run_batched('A3|' || v_table || '|' || v_value_col || '|' || p_rule, v_table,
+                                            LOWER(v_table || '.' || v_value_col), v_sql, TRUE);
       g_field_rows := g_field_rows + v_rows;
    END apply_tuple;
 
@@ -426,7 +432,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
       v_rows   NUMBER;
    BEGIN
       v_sql := 'MERGE INTO ' || c_epf_owner || '.' || v_table || ' t'
-            || ' USING (SELECT /*+ LEADING(t) USE_NL(m) INDEX(m PK_EPF_SYNTHETIC_MAP) */'
+            || ' USING (SELECT /*+ LEADING(t) USE_NL(m) INDEX(m PK_EPF_SYNTHETIC_MAP) {ROWID:t} */'
             || '                t.ROWID target_rowid, m.synthetic_value'
             || '          FROM ' || c_epf_owner || '.' || v_table || ' t'
             || '          JOIN ' || c_meta_owner || '.epf_synthetic_map m'
@@ -437,11 +443,12 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
             || ', ''ALL'', t.' || v_column || ', NULL)'
             || '         WHERE (' || p_condition || ')'
             || '           AND t.' || v_column || ' IS NOT NULL'
-            || '           AND DECODE(t.' || v_column || ', m.synthetic_value, 0, 1) = 1) s'
-            || ' ON (t.ROWID = s.target_rowid)'
+            || '           AND DECODE(t.' || v_column || ', m.synthetic_value, 0, 1) = 1{RANGE:t}) s'
+            || ' ON (t.ROWID = s.target_rowid{RANGE:t})'
             || ' WHEN MATCHED THEN UPDATE SET t.' || v_column || ' = s.synthetic_value';
-      EXECUTE IMMEDIATE v_sql;
-      v_rows := SQL%ROWCOUNT;
+      -- Exact, as apply_tuple: a remittance output may even equal another original.
+      v_rows := epf_anon_engine.run_batched('A3|' || v_table || '|' || v_column || '|' || p_rule, v_table,
+                                            LOWER(v_table || '.' || v_column), v_sql, TRUE);
       g_field_rows := g_field_rows + v_rows;
    END apply_single;
 
@@ -453,29 +460,38 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
       apply_single(p_run_id, 'PAYMENT', p_column, p_rule);
    END apply_codebis;
 
+   -- The hashes the changed columns feed: payments, their bulks and the reference
+   -- accounts, by pages of 500 primary keys, each committed on a big table (epf_anon_engine.page_done):
+   -- a run stopped here goes on after the last page.
    PROCEDURE refresh_hashes(p_run_id IN NUMBER) IS
-      TYPE t_cursor IS REF CURSOR;
       TYPE t_ids IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
       TYPE t_hashes IS TABLE OF VARCHAR2(128) INDEX BY PLS_INTEGER;
-      v_cursor t_cursor;
+      c_first  CONSTANT NUMBER := -1E125;
+      c_filled CONSTANT VARCHAR2(1000) :=
+            '(p.benef_account_bban IS NOT NULL'
+         || ' OR p.benef_account_iban IS NOT NULL'
+         || ' OR p.beneficiary_codebis IS NOT NULL'
+         || ' OR p.benef_bank_codebis IS NOT NULL'
+         || ' OR p.benef_account_codebis IS NOT NULL'
+         || ' OR p.final_corresp_codebis IS NOT NULL'
+         || ' OR p.interm_corresp_codebis IS NOT NULL'
+         || ' OR p.remittance_info IS NOT NULL)';
       v_ids    t_ids;
       v_hashes t_hashes;
-      v_sql   VARCHAR2(8000);
-      v_rows  NUMBER;
-      v_count NUMBER;
+      v_sql    VARCHAR2(8000);
+      v_read   NUMBER;
+      v_rows   NUMBER;
+      v_last   NUMBER;
+      v_count  NUMBER;
    BEGIN
       v_sql := 'SELECT p.payment_id FROM ' || c_epf_owner || '.payment p'
-            || ' WHERE p.benef_account_bban IS NOT NULL'
-            || '    OR p.benef_account_iban IS NOT NULL'
-            || '    OR p.beneficiary_codebis IS NOT NULL'
-            || '    OR p.benef_bank_codebis IS NOT NULL'
-            || '    OR p.benef_account_codebis IS NOT NULL'
-            || '    OR p.final_corresp_codebis IS NOT NULL'
-            || '    OR p.interm_corresp_codebis IS NOT NULL'
-            || '    OR p.remittance_info IS NOT NULL';
-      OPEN v_cursor FOR v_sql;
+            || ' WHERE ' || c_filled || ' AND p.payment_id > :1'
+            || ' ORDER BY p.payment_id FETCH FIRST 500 ROWS ONLY';
+      v_read := 0;
+      v_rows := 0;
+      v_last := epf_anon_engine.page_from('A3|HASH|PAYMENT', 'PAYMENT');
       LOOP
-         FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+         EXECUTE IMMEDIATE v_sql BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
          EXIT WHEN v_ids.COUNT = 0;
          v_hashes.DELETE;
          FOR i IN 1 .. v_ids.COUNT LOOP
@@ -490,24 +506,24 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
                SET hashcode = v_hashes(i)
              WHERE payment_id = v_ids(i)
                AND NVL(hashcode, CHR(0)) <> NVL(v_hashes(i), CHR(0));
-         g_hash_rows := g_hash_rows + SQL%ROWCOUNT;
+         v_rows := v_rows + SQL%ROWCOUNT;
+         v_read := v_read + v_ids.COUNT;
+         v_last := v_ids(v_ids.COUNT);
+         epf_anon_engine.page_done('A3|HASH|PAYMENT', 'payment hashes', v_last, v_read, v_rows);
       END LOOP;
-      CLOSE v_cursor;
+      epf_anon_engine.page_end('A3|HASH|PAYMENT');
+      g_hash_rows := g_hash_rows + v_rows;
 
-      v_sql := 'SELECT DISTINCT b.bulk_payment_id FROM ' || c_epf_owner || '.bulk_payment b'
+      v_sql := 'SELECT b.bulk_payment_id FROM ' || c_epf_owner || '.bulk_payment b'
             || ' WHERE EXISTS (SELECT 1 FROM ' || c_epf_owner || '.payment p'
-            || '  WHERE p.bulk_payment_id = b.bulk_payment_id'
-            || '    AND (p.benef_account_bban IS NOT NULL'
-            || '      OR p.benef_account_iban IS NOT NULL'
-            || '      OR p.beneficiary_codebis IS NOT NULL'
-            || '      OR p.benef_bank_codebis IS NOT NULL'
-            || '      OR p.benef_account_codebis IS NOT NULL'
-            || '      OR p.final_corresp_codebis IS NOT NULL'
-            || '      OR p.interm_corresp_codebis IS NOT NULL'
-            || '      OR p.remittance_info IS NOT NULL))';
-      OPEN v_cursor FOR v_sql;
+            || '  WHERE p.bulk_payment_id = b.bulk_payment_id AND ' || c_filled || ')'
+            || ' AND b.bulk_payment_id > :1'
+            || ' ORDER BY b.bulk_payment_id FETCH FIRST 500 ROWS ONLY';
+      v_read := 0;
+      v_rows := 0;
+      v_last := epf_anon_engine.page_from('A3|HASH|BULK_PAYMENT', 'BULK_PAYMENT');
       LOOP
-         FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+         EXECUTE IMMEDIATE v_sql BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
          EXIT WHEN v_ids.COUNT = 0;
          v_hashes.DELETE;
          FOR i IN 1 .. v_ids.COUNT LOOP
@@ -518,15 +534,23 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
                SET hashcode = v_hashes(i)
              WHERE bulk_payment_id = v_ids(i)
                AND NVL(hashcode, CHR(0)) <> NVL(v_hashes(i), CHR(0));
-         g_hash_rows := g_hash_rows + SQL%ROWCOUNT;
+         v_rows := v_rows + SQL%ROWCOUNT;
+         v_read := v_read + v_ids.COUNT;
+         v_last := v_ids(v_ids.COUNT);
+         epf_anon_engine.page_done('A3|HASH|BULK_PAYMENT', 'bulk_payment hashes', v_last, v_read, v_rows);
       END LOOP;
-      CLOSE v_cursor;
+      epf_anon_engine.page_end('A3|HASH|BULK_PAYMENT');
+      g_hash_rows := g_hash_rows + v_rows;
 
       v_sql := 'SELECT r.ref_bank_account_id FROM ' || c_epf_owner || '.ref_bank_account r'
-            || ' WHERE r.bban IS NOT NULL OR r.local_id IS NOT NULL OR r.key_iban IS NOT NULL';
-      OPEN v_cursor FOR v_sql;
+            || ' WHERE (r.bban IS NOT NULL OR r.local_id IS NOT NULL OR r.key_iban IS NOT NULL)'
+            || ' AND r.ref_bank_account_id > :1'
+            || ' ORDER BY r.ref_bank_account_id FETCH FIRST 500 ROWS ONLY';
+      v_read := 0;
+      v_rows := 0;
+      v_last := epf_anon_engine.page_from('A3|HASH|REF_BANK_ACCOUNT', 'REF_BANK_ACCOUNT');
       LOOP
-         FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+         EXECUTE IMMEDIATE v_sql BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
          EXIT WHEN v_ids.COUNT = 0;
          v_hashes.DELETE;
          FOR i IN 1 .. v_ids.COUNT LOOP
@@ -538,20 +562,16 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
                SET hashcode = v_hashes(i)
              WHERE ref_bank_account_id = v_ids(i)
                AND NVL(hashcode, CHR(0)) <> NVL(v_hashes(i), CHR(0));
-         g_hash_rows := g_hash_rows + SQL%ROWCOUNT;
+         v_rows := v_rows + SQL%ROWCOUNT;
+         v_read := v_read + v_ids.COUNT;
+         v_last := v_ids(v_ids.COUNT);
+         epf_anon_engine.page_done('A3|HASH|REF_BANK_ACCOUNT', 'ref_bank_account hashes', v_last, v_read, v_rows);
       END LOOP;
-      CLOSE v_cursor;
+      epf_anon_engine.page_end('A3|HASH|REF_BANK_ACCOUNT');
+      g_hash_rows := g_hash_rows + v_rows;
 
       v_sql := 'SELECT COUNT(*) FROM ' || c_epf_owner || '.payment p'
-            || ' WHERE (p.benef_account_bban IS NOT NULL'
-            || '    OR p.benef_account_iban IS NOT NULL'
-            || '    OR p.beneficiary_codebis IS NOT NULL'
-            || '    OR p.benef_bank_codebis IS NOT NULL'
-            || '    OR p.benef_account_codebis IS NOT NULL'
-            || '    OR p.final_corresp_codebis IS NOT NULL'
-            || '    OR p.interm_corresp_codebis IS NOT NULL'
-            || '    OR p.remittance_info IS NOT NULL)'
-            || '   AND p.hashcode IS NULL';
+            || ' WHERE ' || c_filled || ' AND p.hashcode IS NULL';
       EXECUTE IMMEDIATE v_sql INTO v_count;
       IF v_count > 0 THEN
          RAISE_APPLICATION_ERROR(-20932,
@@ -566,12 +586,6 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
          RAISE_APPLICATION_ERROR(-20933,
             'Reference hash routine returned NULL for ' || v_count || ' populated A3 row(s).');
       END IF;
-   EXCEPTION
-      WHEN OTHERS THEN
-         IF v_cursor%ISOPEN THEN
-            CLOSE v_cursor;
-         END IF;
-         RAISE;
    END refresh_hashes;
 
    PROCEDURE log_timing(
@@ -855,6 +869,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
       v_state         VARCHAR2(100);
       v_sql           VARCHAR2(12000);
       v_start         PLS_INTEGER;
+      v_code          PLS_INTEGER;
       v_error         VARCHAR2(4000);
    BEGIN
       v_sql := 'SELECT run_mode, status FROM ' || c_meta_owner
@@ -897,9 +912,8 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
             v_state := NULL;
       END;
 
-      EXECUTE IMMEDIATE 'LOCK TABLE ' || c_epf_owner || '.payment IN EXCLUSIVE MODE';
-      EXECUTE IMMEDIATE 'LOCK TABLE ' || c_epf_owner || '.ref_bank_account IN EXCLUSIVE MODE';
-      EXECUTE IMMEDIATE 'LOCK TABLE ' || c_epf_owner || '.bulk_payment IN EXCLUSIVE MODE';
+      -- The maps are committed with the first batch: a run that stopped goes on with them.
+      epf_anon_engine.hold('A3', 'PAYMENT,REF_BANK_ACCOUNT,BULK_PAYMENT');
       load_secret;
       g_map_rows := 0;
       g_field_rows := 0;
@@ -935,10 +949,9 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
       apply_codebis(p_run_id, 'INTERM_CORRESP_CODEBIS', 'A3_CB_INTERMEDIATE');
       apply_single(p_run_id, 'PAYMENT', 'REMITTANCE_INFO', 'A3_REMITTANCE');
       log_timing(p_run_id, 'FIELDS', 'A3 fields', g_field_rows, v_start);
-      v_start := DBMS_UTILITY.GET_TIME;
-      refresh_hashes(p_run_id);
-      log_timing(p_run_id, 'HASH', 'A3 hashes', g_hash_rows, v_start);
 
+      -- Checked before the hashes: on tables too small for batches nothing is
+      -- committed yet, and the part is undone whole.
       v_sql := 'SELECT COUNT(*) FROM ' || c_epf_owner || '.payment p'
             || ' WHERE p.benef_account_type = ''1'''
             || '   AND p.benef_account_isocountry IS NOT NULL'
@@ -949,7 +962,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
       EXECUTE IMMEDIATE v_sql INTO v_count;
       IF v_count > 0 THEN
          RAISE_APPLICATION_ERROR(-20938,
-            'A3 produced ' || v_count || ' PAYMENT IBAN checksum mismatch(es); rolling back.');
+            'A3 produced ' || v_count || ' PAYMENT IBAN checksum mismatch(es).');
       END IF;
 
       v_sql := 'SELECT COUNT(*) FROM ' || c_epf_owner || '.ref_bank_account r'
@@ -960,8 +973,12 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
       EXECUTE IMMEDIATE v_sql INTO v_count;
       IF v_count > 0 THEN
          RAISE_APPLICATION_ERROR(-20939,
-            'A3 produced ' || v_count || ' REF_BANK_ACCOUNT IBAN checksum mismatch(es); rolling back.');
+            'A3 produced ' || v_count || ' REF_BANK_ACCOUNT IBAN checksum mismatch(es).');
       END IF;
+
+      v_start := DBMS_UTILITY.GET_TIME;
+      refresh_hashes(p_run_id);
+      log_timing(p_run_id, 'HASH', 'A3 hashes', g_hash_rows, v_start);
 
       v_total_changes := g_field_rows + g_hash_rows;
       -- Committed with the change itself: a run lost before its APPLY row is logged
@@ -971,6 +988,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
          || ' WHEN MATCHED THEN UPDATE SET s.state_value = :1, s.updated_at = SYSTIMESTAMP'
          || ' WHEN NOT MATCHED THEN INSERT (state_key, state_value) VALUES (''A3_APPLIED'', :2)'
          USING TO_CHAR(p_run_id), TO_CHAR(p_run_id);
+      epf_anon_engine.part_done('A3');
       COMMIT;
 
       log_step(p_run_id, 'APPLY', 'A3 SYNTHETIC', 'OK', v_total_changes,
@@ -981,10 +999,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_a3_synthetic AS
                            || '|hash_rows=' || TO_CHAR(g_hash_rows));
    EXCEPTION
       WHEN OTHERS THEN
+         v_code := SQLCODE;
          v_error := SUBSTR(SQLERRM, 1, 4000);
          ROLLBACK;
-         log_step(p_run_id, 'APPLY', 'A3 SYNTHETIC', 'ERROR', 0,
-                  'Rolled back: ' || v_error);
+         log_step(p_run_id, 'APPLY', 'A3 SYNTHETIC', CASE WHEN v_code = -20850 THEN 'STOPPED' ELSE 'ERROR' END, 0,
+                  epf_anon_engine.part_note(v_error));
          RAISE;
    END apply_a3;
 END epf_a3_synthetic;

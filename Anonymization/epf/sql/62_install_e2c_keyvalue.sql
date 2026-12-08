@@ -348,10 +348,15 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_keyvalue AS
       log_step(p_run_id, 'REHEARSAL', 'E2C KEY/VALUE', 'OK', 0, 'PAYMENT_BANK_DETAILS=' || v_mask || ' ' || seconds_since(v_start));
    END rehearse;
 
+   -- Each column in one UPDATE, in batches on a big table (epf_anon_engine.run_batched):
+   -- it empties only what still holds a value, so a run that stopped during it goes on
+   -- where its batches ended.
    PROCEDURE apply_keyvalue(p_run_id IN NUMBER, p_mask_bank_details IN VARCHAR2) IS
       v_mask     VARCHAR2(1) := valid_choice(p_mask_bank_details);
       v_blocked  PLS_INTEGER;
+      v_code     PLS_INTEGER;
       v_error    VARCHAR2(4000);
+      v_list     VARCHAR2(4000);
       v_start    PLS_INTEGER := DBMS_UTILITY.GET_TIME;
       v_step     PLS_INTEGER;
       v_rows     NUMBER;
@@ -366,8 +371,9 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_keyvalue AS
       load_entries;
       assert_no_update_trigger;
       FOR i IN 1 .. g_tables.COUNT LOOP
-         EXECUTE IMMEDIATE 'LOCK TABLE ' || c_epf_owner || '.' || g_tables(i) || ' IN EXCLUSIVE MODE';
+         v_list := v_list || CASE WHEN i > 1 THEN ',' END || g_tables(i);
       END LOOP;
+      epf_anon_engine.hold('KEYVALUE', v_list);
 
       v_blocked := check_keys(p_run_id);
       IF v_blocked > 0 THEN
@@ -389,9 +395,9 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_keyvalue AS
          IF v_mask = 'Y' THEN
             v_keys := v_keys || CASE WHEN v_keys IS NOT NULL THEN ',' END || active_keys(e.tab, e.col, v_mask, TRUE);
          END IF;
-         EXECUTE IMMEDIATE 'UPDATE ' || c_epf_owner || '.' || e.tab || ' t SET t.' || e.col || ' = NULL'
-            || ' WHERE t.' || e.keycol || ' IN (' || key_list(v_keys) || ') AND t.' || e.col || ' IS NOT NULL';
-         v_rows := SQL%ROWCOUNT;
+         v_rows := epf_anon_engine.run_batched('KEYVALUE|' || v_group, e.tab, LOWER(v_group),
+                      'UPDATE /*+ {ROWID:t} */ ' || c_epf_owner || '.' || e.tab || ' t SET t.' || e.col || ' = NULL'
+                   || ' WHERE t.' || e.keycol || ' IN (' || key_list(v_keys) || ') AND t.' || e.col || ' IS NOT NULL{RANGE:t}');
          -- No recount here: in the same transaction it could only read 0 (the verification
          -- counts afterwards, from another session).
          log_step(p_run_id, 'KV_APPLY', LOWER(v_group), 'OK', v_rows, 'PAYMENT_BANK_DETAILS=' || v_mask || ' ' || seconds_since(v_step));
@@ -408,6 +414,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_keyvalue AS
          END IF;
       END LOOP;
 
+      epf_anon_engine.part_done('KEYVALUE');
       COMMIT;
       IF v_kept > 0 THEN
          log_step(p_run_id, 'KV_VERDICT', 'E2C KEY/VALUE', 'INCOMPLETE', v_kept,
@@ -417,9 +424,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_keyvalue AS
                'Key/value NULL_OUT keys emptied. PAYMENT_BANK_DETAILS=' || v_mask || ' ' || seconds_since(v_start));
    EXCEPTION
       WHEN OTHERS THEN
+         v_code := SQLCODE;
          v_error := SUBSTR(SQLERRM, 1, 4000);
          ROLLBACK;
-         log_step(p_run_id, 'APPLY', 'E2C KEY/VALUE', 'ERROR', 0, 'Rolled back: ' || v_error);
+         log_step(p_run_id, 'APPLY', 'E2C KEY/VALUE', CASE WHEN v_code = -20850 THEN 'STOPPED' ELSE 'ERROR' END, 0,
+                  epf_anon_engine.part_note(v_error));
          RAISE;
    END apply_keyvalue;
 

@@ -71,6 +71,19 @@ GRANT ALTER ANY TRIGGER TO op;
 GRANT SELECT ON sys.v_$session         TO op;
 GRANT SELECT ON sys.v_$session_longops TO op;
 
+-- Read access for the batches a big table is changed in (30_install_engine.sql,
+-- run_change): where the table's blocks are (dba_extents), what the undo
+-- tablespace and the online redo logs hold (v$parameter, dba_data_files,
+-- v$log), and what one batch cost - the undo of the run's own transaction
+-- (v$transaction) and the redo its session wrote (v$mystat, v$statname).
+GRANT SELECT ON sys.dba_extents    TO op;
+GRANT SELECT ON sys.dba_data_files TO op;
+GRANT SELECT ON sys.v_$parameter   TO op;
+GRANT SELECT ON sys.v_$log         TO op;
+GRANT SELECT ON sys.v_$transaction TO op;
+GRANT SELECT ON sys.v_$mystat      TO op;
+GRANT SELECT ON sys.v_$statname    TO op;
+
 -- ----------------------------------------------------------------------------
 -- code_map - old identifier to new identifier, per category.
 --
@@ -464,6 +477,40 @@ BEGIN
          object_started  TIMESTAMP,
          updated_at      TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
          CONSTRAINT pk_anon_progress PRIMARY KEY (run_id) USING INDEX TABLESPACE &tbs_index
+      )]');
+
+   -- A big table is changed in batches, each committed (30_install_engine.sql,
+   -- run_change). Of the table or column worked on now:
+   --   batch_no     the batch the run works on
+   --   batch_about  about how many batches it takes (sized as they go)
+   --   batch_rows    the rows its batches have changed so far
+   --   batch_blocks  the blocks of the table
+   --   batch_done    the blocks its committed batches have read
+   --   batch_started when its first batch began
+   --   batch_at      when the batch worked on now began
+   -- From these run/poll.sql shows the percentage and the time left: Oracle's
+   -- v$session_longops cannot follow a statement run in many pieces.
+   -- NULL for one changed in a single statement.
+   add_column('anon_progress', 'batch_no',      'NUMBER');
+   add_column('anon_progress', 'batch_about',   'NUMBER');
+   add_column('anon_progress', 'batch_rows',    'NUMBER');
+   add_column('anon_progress', 'batch_blocks',  'NUMBER');
+   add_column('anon_progress', 'batch_done',    'NUMBER');
+   add_column('anon_progress', 'batch_started', 'TIMESTAMP');
+   add_column('anon_progress', 'batch_at',      'TIMESTAMP');
+
+   -- anon_tune - what run/tune.sql changed in the database for a run's work,
+   -- as it was before: undo_retention (UNDO_RETENTION), the undo tablespace
+   -- (UNDO_TABLESPACE) and its retention guarantee (UNDO_GUARANTEE). Written
+   -- once, by the first run that changes them; run/tune.sql OFF puts them back
+   -- at the end of the run and deletes the rows.
+   create_table('anon_tune', q'[
+      CREATE TABLE anon_meta.anon_tune (
+         name      VARCHAR2(30)  NOT NULL,
+         value     VARCHAR2(200),
+         run_id    NUMBER,
+         saved_at  TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+         CONSTRAINT pk_anon_tune PRIMARY KEY (name) USING INDEX TABLESPACE &tbs_index
       )]');
 
    -- anon_check - the checks a run makes before it changes anything, met or
@@ -1077,6 +1124,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON anon_meta.reference_harvest  TO op;
 GRANT SELECT, INSERT, UPDATE, DELETE ON anon_meta.node_lookup        TO op;
 GRANT SELECT, INSERT, UPDATE, DELETE ON anon_meta.anon_progress      TO op;
 GRANT SELECT, INSERT, UPDATE, DELETE ON anon_meta.anon_check         TO op;
+GRANT SELECT                          ON anon_meta.anon_tune         TO op;
 GRANT SELECT                          ON anon_meta.unclassified_reason TO op;
 GRANT SELECT                          ON anon_meta.seq_anon_run      TO op;
 GRANT SELECT                          ON anon_meta.seq_step_log      TO op;

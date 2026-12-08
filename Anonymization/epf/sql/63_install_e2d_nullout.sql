@@ -355,16 +355,19 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
 
    -- Recomputes the application hashes the emptied columns feed: payments (GetPaymentHash's
    -- formula without its committed OP log rows) and bulks as in E2b and E2c, and the data
-   -- hash of each changed table that has one and a single-column primary key.
+   -- hash of each changed table that has one and a single-column primary key. By pages of
+   -- 500 primary keys, each committed on a big table (epf_anon_engine.page_done): a run stopped here goes
+   -- on after the last page.
    PROCEDURE refresh_hashes(p_run_id IN NUMBER, p_changed IN t_names) IS
-      TYPE t_cursor IS REF CURSOR;
       TYPE t_ids IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
       TYPE t_hashes IS TABLE OF VARCHAR2(128) INDEX BY PLS_INTEGER;
-      v_cursor t_cursor;
+      c_first  CONSTANT NUMBER := -1E125;
       v_ids    t_ids;
       v_hashes t_hashes;
       v_char   VARCHAR2(32767);
       v_rows   NUMBER;
+      v_read   NUMBER;
+      v_last   NUMBER;
       v_failed NUMBER;
       v_start  PLS_INTEGER;
       v_pk     VARCHAR2(128);
@@ -373,9 +376,12 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
       IF 'PAYMENT' MEMBER OF p_changed THEN
          v_start := DBMS_UTILITY.GET_TIME;
          v_rows := 0;
-         OPEN v_cursor FOR 'SELECT payment_id FROM ' || c_epf_owner || '.payment';
+         v_read := 0;
+         v_last := epf_anon_engine.page_from('NULLOUT|HASH|PAYMENT', 'PAYMENT');
          LOOP
-            FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+            EXECUTE IMMEDIATE 'SELECT payment_id FROM ' || c_epf_owner || '.payment WHERE payment_id > :1'
+                           || ' ORDER BY payment_id FETCH FIRST 500 ROWS ONLY'
+               BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
             EXIT WHEN v_ids.COUNT = 0;
             v_hashes.DELETE;
             FOR i IN 1 .. v_ids.COUNT LOOP
@@ -391,17 +397,23 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
                UPDATE payment SET hashcode = v_hashes(i)
                 WHERE payment_id = v_ids(i) AND v_hashes(i) IS NOT NULL AND NVL(hashcode, CHR(0)) <> v_hashes(i);
             v_rows := v_rows + SQL%ROWCOUNT;
+            v_read := v_read + v_ids.COUNT;
+            v_last := v_ids(v_ids.COUNT);
+            epf_anon_engine.page_done('NULLOUT|HASH|PAYMENT', 'payment hashes', v_last, v_read, v_rows);
          END LOOP;
-         CLOSE v_cursor;
+         epf_anon_engine.page_end('NULLOUT|HASH|PAYMENT');
          log_step(p_run_id, 'NULL_HASH', 'PAYMENT', 'OK', v_rows, seconds_since(v_start));
       END IF;
 
       IF 'PAYMENT' MEMBER OF p_changed OR 'BULK_PAYMENT' MEMBER OF p_changed THEN
          v_start := DBMS_UTILITY.GET_TIME;
          v_rows := 0;
-         OPEN v_cursor FOR 'SELECT bulk_payment_id FROM ' || c_epf_owner || '.bulk_payment';
+         v_read := 0;
+         v_last := epf_anon_engine.page_from('NULLOUT|HASH|BULK_PAYMENT', 'BULK_PAYMENT');
          LOOP
-            FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+            EXECUTE IMMEDIATE 'SELECT bulk_payment_id FROM ' || c_epf_owner || '.bulk_payment WHERE bulk_payment_id > :1'
+                           || ' ORDER BY bulk_payment_id FETCH FIRST 500 ROWS ONLY'
+               BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
             EXIT WHEN v_ids.COUNT = 0;
             v_hashes.DELETE;
             FOR i IN 1 .. v_ids.COUNT LOOP
@@ -411,8 +423,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
                UPDATE bulk_payment SET hashcode = v_hashes(i)
                 WHERE bulk_payment_id = v_ids(i) AND v_hashes(i) IS NOT NULL AND NVL(hashcode, CHR(0)) <> v_hashes(i);
             v_rows := v_rows + SQL%ROWCOUNT;
+            v_read := v_read + v_ids.COUNT;
+            v_last := v_ids(v_ids.COUNT);
+            epf_anon_engine.page_done('NULLOUT|HASH|BULK_PAYMENT', 'bulk_payment hashes', v_last, v_read, v_rows);
          END LOOP;
-         CLOSE v_cursor;
+         epf_anon_engine.page_end('NULLOUT|HASH|BULK_PAYMENT');
          log_step(p_run_id, 'NULL_HASH', 'BULK_PAYMENT', 'OK', v_rows, seconds_since(v_start));
       END IF;
 
@@ -426,10 +441,13 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
             END IF;
             v_start := DBMS_UTILITY.GET_TIME;
             v_rows := 0;
+            v_read := 0;
             v_failed := 0;
-            OPEN v_cursor FOR 'SELECT ' || v_pk || ' FROM ' || c_epf_owner || '.' || v_tab;
+            v_last := epf_anon_engine.page_from('NULLOUT|HASH|' || v_tab, v_tab);
             LOOP
-               FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+               EXECUTE IMMEDIATE 'SELECT ' || v_pk || ' FROM ' || c_epf_owner || '.' || v_tab || ' WHERE ' || v_pk
+                              || ' > :1 ORDER BY ' || v_pk || ' FETCH FIRST 500 ROWS ONLY'
+                  BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
                EXIT WHEN v_ids.COUNT = 0;
                v_hashes.DELETE;
                FOR i IN 1 .. v_ids.COUNT LOOP
@@ -449,8 +467,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
                      || ' = :2 AND :3 IS NOT NULL AND NVL(hashcode, CHR(0)) <> :4'
                      USING v_hashes(i), v_ids(i), v_hashes(i), v_hashes(i);
                v_rows := v_rows + SQL%ROWCOUNT;
+               v_read := v_read + v_ids.COUNT;
+               v_last := v_ids(v_ids.COUNT);
+               epf_anon_engine.page_done('NULLOUT|HASH|' || v_tab, LOWER(v_tab) || ' hashes', v_last, v_read, v_rows);
             END LOOP;
-            CLOSE v_cursor;
+            epf_anon_engine.page_end('NULLOUT|HASH|' || v_tab);
             log_step(p_run_id, 'NULL_HASH', v_tab, 'OK', v_rows, 'hash_failed=' || v_failed || ' ' || seconds_since(v_start));
             IF v_failed > 0 THEN
                log_step(p_run_id, 'HASH_FAILED', v_tab, 'WARN', v_failed, v_failed || ' row(s) of ' || LOWER(v_tab)
@@ -458,12 +479,6 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
             END IF;
          END IF;
       END LOOP;
-   EXCEPTION
-      WHEN OTHERS THEN
-         IF v_cursor%ISOPEN THEN
-            CLOSE v_cursor;
-         END IF;
-         RAISE;
    END refresh_hashes;
 
    -- The hash refresh updates PAYMENT and BULK_PAYMENT: their application triggers (ON_UPDATE_BULK_PAYMENT writes into
@@ -508,14 +523,19 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
       log_step(p_run_id, 'REHEARSAL', 'E2D NULL_OUT', 'OK', 0, 'PAYMENT_BANK_DETAILS=' || v_mask || ' ' || seconds_since(v_start));
    END rehearse;
 
+   -- Each table's columns in one UPDATE, in batches on a big table
+   -- (epf_anon_engine.run_batched): it changes only what still holds a value,
+   -- so a run that stopped during it goes on where its batches ended.
    PROCEDURE apply_nullout(p_run_id IN NUMBER, p_mask_bank_details IN VARCHAR2) IS
       v_mask    VARCHAR2(1) := valid_choice(p_mask_bank_details);
       v_blocked PLS_INTEGER;
+      v_code    PLS_INTEGER;
       v_error   VARCHAR2(4000);
       v_start   PLS_INTEGER := DBMS_UTILITY.GET_TIME;
       v_step    PLS_INTEGER;
       v_set     VARCHAR2(32000);
       v_where   VARCHAR2(32000);
+      v_list    VARCHAR2(4000);
       v_rows    NUMBER;
       v_left    NUMBER;
       v_kept    NUMBER := 0;
@@ -526,8 +546,9 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
       assert_no_app_trigger;
       load_cols;
       FOR i IN 1 .. g_tables.COUNT LOOP
-         EXECUTE IMMEDIATE 'LOCK TABLE ' || c_epf_owner || '.' || g_tables(i) || ' IN EXCLUSIVE MODE';
+         v_list := v_list || CASE WHEN i > 1 THEN ',' END || g_tables(i);
       END LOOP;
+      epf_anon_engine.hold('NULLOUT', v_list);
       v_blocked := check_columns(p_run_id);
       IF v_blocked > 0 THEN
          RAISE_APPLICATION_ERROR(-20983, v_blocked || ' column(s) cannot be emptied safely; no data was changed.');
@@ -551,18 +572,21 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
          END IF;
          v_where := table_where(v_tab, v_mask);
          v_step := DBMS_UTILITY.GET_TIME;
-         EXECUTE IMMEDIATE 'UPDATE ' || c_epf_owner || '.' || v_tab || ' t SET ' || v_set || ' WHERE ' || v_where;
-         v_rows := SQL%ROWCOUNT;
+         v_rows := epf_anon_engine.run_batched('NULLOUT|' || v_tab, v_tab, LOWER(v_tab),
+                      'UPDATE /*+ {ROWID:t} */ ' || c_epf_owner || '.' || v_tab || ' t SET ' || v_set
+                   || ' WHERE (' || v_where || '){RANGE:t}');
          -- No recount: the same condition in the same transaction can only read 0 (the
          -- verification counts afterwards, from another session).
          log_step(p_run_id, 'NULL_APPLY', LOWER(v_tab), 'OK', v_rows, 'PAYMENT_BANK_DETAILS=' || v_mask || ' ' || seconds_since(v_step));
-         IF v_rows > 0 THEN
+         -- An earlier run's batches changed rows its hashes may not have caught up with.
+         IF v_rows > 0 OR epf_anon_engine.resumed THEN
             v_changed.EXTEND;
             v_changed(v_changed.COUNT) := v_tab;
          END IF;
       END LOOP;
 
       refresh_hashes(p_run_id, v_changed);
+      epf_anon_engine.part_done('NULLOUT');
       COMMIT;
       IF v_kept > 0 THEN
          log_step(p_run_id, 'NULL_VERDICT', 'E2D NULL_OUT', 'INCOMPLETE', v_kept,
@@ -572,9 +596,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
                'NULL_OUT columns emptied; hashes refreshed. PAYMENT_BANK_DETAILS=' || v_mask || ' ' || seconds_since(v_start));
    EXCEPTION
       WHEN OTHERS THEN
+         v_code := SQLCODE;
          v_error := SUBSTR(SQLERRM, 1, 4000);
          ROLLBACK;
-         log_step(p_run_id, 'APPLY', 'E2D NULL_OUT', 'ERROR', 0, 'Rolled back: ' || v_error);
+         log_step(p_run_id, 'APPLY', 'E2D NULL_OUT', CASE WHEN v_code = -20850 THEN 'STOPPED' ELSE 'ERROR' END, 0,
+                  epf_anon_engine.part_note(v_error));
          RAISE;
    END apply_nullout;
 END epf_e2d_nullout;

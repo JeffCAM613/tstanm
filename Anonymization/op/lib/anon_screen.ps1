@@ -136,6 +136,7 @@ function New-RunState {
     if ($DryRun) { $mode = 'DRYRUN' }
     return [pscustomobject]@{
         Settings = $Settings; Version = $Version; DryRun = $DryRun; Mode = $mode; Tns = $Tns; Database = $Database;
+        SysLogin = $null; Tuned = $false;
         RunId = [long]0; Folder = $null; Worker = $null; Monitor = $null; Live = $true; PauseNoted = $false; LastStep = [long]0;
         Working = $false; Verifying = $false; Prepare = @(); InventorySql = @(); Inventory = $null;
         Report = (New-Object 'System.Collections.Generic.List[string]');
@@ -342,7 +343,9 @@ function Add-FlowStep {
     # A kind that logs a row has begun: the kinds before it have ended.
     Show-EndedKinds $key
     $kind.Seen = $true
-    if ($Step.Status -eq 'OK' -or $Step.Status -eq 'DRYRUN') {
+    # A big table stopped or failed between two batches keeps the rows its
+    # batches committed: counted too.
+    if (@('OK', 'DRYRUN', 'STOPPED', 'ERROR') -contains $Step.Status) {
         $kind.Rows += $Step.Rows
         $kind.X += $Step.X
     }
@@ -500,7 +503,14 @@ function Show-FlowStatus {
             $text = $text + ' . ' + $p.Object
             if ($longPct -ge 0) { $text = $text + ' ' + [int]$longPct + '%' }
         }
-        if ($kind.Rows -gt 0) { $text = $text + ' . ' + (Format-Count $kind.Rows) + ' rows' }
+        # A big table changed in batches: the batch under way, and the rows
+        # its batches have committed with the rows logged.
+        $rows = $kind.Rows
+        if ($null -ne $Poll.PSObject.Properties['Batch'] -and $null -ne $Poll.Batch) {
+            $text = $text + ', batch ' + (Format-Count $Poll.Batch.No) + ' of ~' + (Format-Count $Poll.Batch.About)
+            $rows = $rows + $Poll.Batch.Rows
+        }
+        if ($rows -gt 0) { $text = $text + ' . ' + (Format-Count $rows) + ' rows' }
         if ($frac -ge 0.03 -and $p.InPhase -ge 15) {
             $text = $text + ' . ' + (Format-Clock ($p.InPhase * (1 - $frac) / $frac)) + ' left'
         }
@@ -781,7 +791,9 @@ function Get-Figures {
     $changed = @{}
     $codeRows = @{}
     foreach ($s in $Results.Steps) {
-        $counted = ($s.Status -eq 'OK' -or $s.Status -eq 'DRYRUN')
+        # A big table stopped or failed between two batches keeps the rows
+        # its batches committed: counted too.
+        $counted = (@('OK', 'DRYRUN', 'STOPPED', 'ERROR') -contains $s.Status)
         $target = $null
         switch ($s.Phase) {
             'NULL_OUT'    { $target = $fig.Free }
@@ -1186,7 +1198,7 @@ function Show-FailedEnd {
     if ($State.Durations.Count -le 2 -and $Fig.Rows -eq 0) {
         Write-Wrapped '  FAILED   ' 'The checks could not run to their end. Nothing was changed.' 'Red'
     } elseif ($worked) {
-        Write-Wrapped '  FAILED   ' ((Format-Plural $Fig.Rows 'row') + ' were changed before it failed. Each table or column is its own transaction: nothing is half done. The triggers of OP are enabled again.') 'Red'
+        Write-Wrapped '  FAILED   ' ((Format-Plural $Fig.Rows 'row') + ' were changed before it failed. Each table or column is committed once done, a big table batch by batch: a new run finishes what is left. The triggers of OP are enabled again.') 'Red'
     } else {
         Write-Wrapped '  FAILED   ' 'Nothing in OP was changed.' 'Red'
     }
@@ -1201,7 +1213,7 @@ function Show-StoppedEnd {
     if ($State.DryRun -or $Fig.Rows -eq 0) {
         Write-Wrapped '  STOPPED   ' 'On request. Nothing was changed.' 'Yellow'
     } else {
-        Write-Wrapped '  STOPPED   ' ('On request, after ' + (Format-Plural $Fig.Rows 'row') + ' were changed. Every table or column done is complete, and the triggers of OP are enabled again.') 'Yellow'
+        Write-Wrapped '  STOPPED   ' ('On request, after ' + (Format-Plural $Fig.Rows 'row') + ' were changed. Every table or column done is complete, a big table stopped between two batches keeps the batches done, and the triggers of OP are enabled again.') 'Yellow'
     }
     Write-Rule 'Yellow'
     Write-Wrapped '  Next     ' ('the same command resumes from here, with the same translations: ' + $script:Launcher)

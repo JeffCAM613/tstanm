@@ -93,7 +93,9 @@ function Read-HtmlText {
 }
 
 # A row of the work: the part, its tables, its rows (a dry run: the values it
-# would change), its time, and how it ended.
+# would change), its time, and how it ended. A part that stopped or failed
+# between two batches keeps what they committed (its rows): a new run
+# finishes it.
 function Get-HtmlPartRow {
     param($Results, [string]$Key, [bool]$DryRun)
     $p = $Results.Parts[$Key]
@@ -106,18 +108,22 @@ function Get-HtmlPartRow {
         $rows = '-'
     } elseif ($s -ceq 'BLOCK') {
         if ($DryRun) { $word = Get-HtmlSt 'bad' 'would refuse' } else { $word = Get-HtmlSt 'bad' 'refused' }
+    } elseif ($p.Kept -and -not $DryRun) {
+        if ($s -ceq 'STOPPED') { $word = Get-HtmlSt 'warn' 'stopped, its batches kept' } else { $word = Get-HtmlSt 'bad' 'failed, its batches kept' }
     } elseif ($s -ceq 'ERROR' -or $s -ceq 'BEGUN') {
         if ($DryRun) { $word = Get-HtmlSt 'bad' 'failed' } else { $word = Get-HtmlSt 'bad' 'failed, undone' }
+    } elseif ($s -ceq 'STOPPED') {
+        $word = Get-HtmlSt 'warn' 'stopped'
     } else {
         $word = Get-HtmlSt 'skip' 'not run'
         $rows = '-'
     }
-    if (-not $DryRun -and $s -cne 'DONE') { $rows = '-' }
-    if (($s -ceq 'BLOCK' -or $s -ceq 'ERROR') -and $p.Msg -ne '') { $word = $word + ' <span class="muted">' + (ConvertTo-HtmlText $p.Msg) + '</span>' }
+    if (-not $DryRun -and $s -cne 'DONE' -and -not ($p.Kept -and $s -cne 'BEGUN')) { $rows = '-' }
+    if (($s -ceq 'BLOCK' -or $s -ceq 'STOPPED' -or $s -ceq 'ERROR') -and $p.Msg -ne '') { $word = $word + ' <span class="muted">' + (ConvertTo-HtmlText $p.Msg) + '</span>' }
     $row = @((ConvertTo-HtmlText $script:PartNames[$Key]), (Format-Count $p.Tables), $rows)
     if (-not $DryRun) {
         $time = '-'
-        if ($s -ceq 'DONE' -or $s -ceq 'BLOCK' -or $s -ceq 'ERROR') { $time = Format-Clock ($p.Ms / 1000) }
+        if ($s -ceq 'DONE' -or $s -ceq 'BLOCK' -or $s -ceq 'STOPPED' -or $s -ceq 'ERROR') { $time = Format-Clock ($p.Ms / 1000) }
         $row += $time
     }
     $row += $word
@@ -228,9 +234,15 @@ function Write-HtmlReport {
         $lead = '<strong>The run was not confirmed.</strong> Nothing was changed. Exit code 1.'
     } elseif ($status -ceq 'FAILED') {
         $class = 'bad'; $badge = 'Failed'
-        if ($worked) {
+        if ($worked -and $fig.PartsKept -gt 0) {
+            $lead = '<strong>The run failed after ' + (Format-Count $fig.Rows) + ' rows were changed.</strong> The parts before it are complete, and the part under way keeps what its batches committed. ' +
+                    (ConvertTo-HtmlText (Get-TriggersWords $r)) + ' A new run resumes from the first part not done, after the batches it kept. Exit code 1.'
+        } elseif ($worked) {
             $lead = '<strong>The run failed after ' + (Format-Count $fig.Rows) + ' rows were changed.</strong> Each part is its own transaction: the part under way was undone, the parts before it are complete. ' +
                     (ConvertTo-HtmlText (Get-TriggersWords $r)) + ' A new run resumes from the first part not done. Exit code 1.'
+        } elseif (-not $dry -and $fig.PartsKept -gt 0) {
+            $lead = '<strong>The run failed.</strong> The part under way keeps what its batches committed. ' +
+                    (ConvertTo-HtmlText (Get-TriggersWords $r)) + ' A new run resumes from the first part not done, after the batches it kept. Exit code 1.'
         } elseif ($dry) {
             $lead = '<strong>The dry run failed.</strong> Nothing was changed. Exit code 1.'
         } else {
@@ -239,8 +251,10 @@ function Write-HtmlReport {
     } elseif ($status -ceq 'STOPPED') {
         $class = 'warn'; $badge = 'Stopped'
         if ($worked) {
-            $lead = '<strong>Stopped on request, after ' + (Format-Count $fig.Rows) + ' rows were changed.</strong> Every part done is complete. ' +
-                    (ConvertTo-HtmlText (Get-TriggersWords $r)) + ' A new run resumes from the first part not done. Exit code 5.'
+            $kept = ''; $after = ''
+            if ($fig.PartsKept -gt 0) { $kept = ', and the part under way keeps what its batches committed'; $after = ', after its last batch' }
+            $lead = '<strong>Stopped on request, after ' + (Format-Count $fig.Rows) + ' rows were changed.</strong> Every part done is complete' + $kept + '. ' +
+                    (ConvertTo-HtmlText (Get-TriggersWords $r)) + ' A new run resumes from the first part not done' + $after + '. Exit code 5.'
         } else {
             $lead = '<strong>Stopped on request.</strong> Nothing was changed. Exit code 5.'
         }
@@ -326,7 +340,7 @@ function Write-HtmlReport {
             $rows += ,$row
         }
         $title = 'What was done'
-        $note = 'Each part is one transaction: done whole, or undone. Tables: those of the inventory in this database that the part works on. A part an earlier run completed on this database is skipped.'
+        $note = 'Each part is one transaction, done whole or undone; a big table is changed in batches, each committed, and a part that stopped or failed between two keeps them: a new run finishes it. Tables: those of the inventory in this database that the part works on. A part an earlier run completed on this database is skipped.'
         if ($dry) {
             $title = 'What a run would change'
             $note = 'Values: what the count of each part found; a run changes the same unless the data changes in between. Tables: those of the inventory in this database that the part works on.'
@@ -423,6 +437,12 @@ function Write-HtmlReport {
         $tune = 'made ready: the redo four groups of 1 GB at least (they stay), the undo kept 60 s while the run works (put back at its end)'
         if ($m['tune'] -ceq 'n') { $tune = 'left as they are (' + $option + 'no-tune)' }
         $rows += ,@('Redo and undo', (ConvertTo-HtmlText $tune))
+        if ([string]$m['batch_size'] -ne '') {
+            $size = 'sized as they go'
+            if ($m['batch_size'] -cne 'auto') { $size = (Format-Count (ConvertTo-Number $m['batch_size'])) + ' rows each' }
+            $rows += ,@('Batches', (ConvertTo-HtmlText ($size + ', for tables of ' + (Format-Count (ConvertTo-Number $m['batch_min_rows'])) +
+                                                        ' rows or more (BATCH_SIZE, BATCH_MIN_ROWS)')))
+        }
     }
     $rows += ,@('Site inventory', ((ConvertTo-HtmlText $m['epf_custom_inventory']) + ' (' + (ConvertTo-HtmlText $m['inventory_site']) + ' items)'))
     $cards.Add((Get-HtmlCard 'Settings' ((Get-HtmlTable @('Setting', 'Value') $rows) + '<div class="muted">From ' + $configText + ' and the command line.</div>')))
@@ -435,7 +455,7 @@ function Write-HtmlReport {
         if ($s.Key -ceq 'COUNT' -or $s.Key -ceq 'APPLY') {
             foreach ($k in $script:PartKeys) {
                 $p = $r.Parts[$k]
-                if ($p.Status -cne 'DONE' -and $p.Status -cne 'BLOCK' -and $p.Status -cne 'ERROR') { continue }
+                if ($p.Status -cne 'DONE' -and $p.Status -cne 'BLOCK' -and $p.Status -cne 'STOPPED' -and $p.Status -cne 'ERROR') { continue }
                 $label = $script:PartNames[$k]
                 if ($s.Key -ceq 'COUNT') { $label = 'Counting: ' + (ConvertTo-LowerFirst $label) }
                 $bars += ,@($label, ($p.Ms / 1000))
@@ -452,7 +472,7 @@ function Write-HtmlReport {
         foreach ($b in $bars) { $max = [Math]::Max($max, [double]$b[1]) }
         $inner = ''
         foreach ($b in $bars) { $inner = $inner + (Get-HtmlBar $b[0] $b[1] $max) }
-        $note = 'The time of each part is the time of its transaction. The wait for YES is not counted.'
+        $note = 'The time of each part is the time of its work: its transaction, or its batches. The wait for YES is not counted.'
         if ($dry) { $note = 'The time of each part is the time of its count.' }
         $cards.Add((Get-HtmlCard 'Duration by step' ($inner + '<div class="muted">' + (ConvertTo-HtmlText $note) + '</div>')))
     }
@@ -469,9 +489,13 @@ function Write-HtmlReport {
     } elseif ($status -ceq 'CANCELLED') {
         $next += ('<code>' + $launcher + '</code> asks again, after the same checks.')
     } elseif ($status -ceq 'FAILED') {
-        $next += 'report.txt (below) has the full output. Once the cause is removed, the same command resumes from the first part not done.'
+        $after = '.'
+        if ($fig.PartsKept -gt 0) { $after = ', after the batches it kept.' }
+        $next += ('report.txt (below) has the full output. Once the cause is removed, the same command resumes from the first part not done' + $after)
     } elseif ($status -ceq 'STOPPED') {
-        $next += ('The same command resumes from the first part not done: <code>' + $launcher + '</code>.')
+        $after = ''
+        if ($fig.PartsKept -gt 0) { $after = ', after its last batch' }
+        $next += ('The same command resumes from the first part not done' + $after + ': <code>' + $launcher + '</code>.')
     } elseif ($dry) {
         $next += ('The run itself: <code>' + $launcher + '</code>. It checks again, shows what it will change, then asks for YES.')
     } elseif ($verdict -ceq 'PASS') {

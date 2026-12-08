@@ -739,7 +739,7 @@ if wanted S22; then
 
   # A run asked to stop: it stops between two columns, before the first.
   session "@sql/run/start.sql EXECUTE $on 1 n y y y" '@sql/run/plan.sql' '@sql/run/record.sql' \
-          'COLUMN r NEW_VALUE r' 'SELECT op.anon_engine.current_run_id AS r FROM dual;' '@sql/run/stop.sql &r' '@sql/run/apply.sql'
+          'COLUMN r NEW_VALUE r' 'SELECT op.anon_engine.current_run_id AS r FROM dual;' '@sql/run/stop.sql &r' '@sql/run/apply.sql auto 100000'
   run_id="$(last_run)"
   check "stop.sql asks the run to stop" "$(grep -c '^ANON_STOP|REQUESTED$' "$WORK/session.log")" "1"
   check "apply.sql stops between two columns" "$(grep -c '^ANON_RESULT|STOPPED|-20018|' "$WORK/session.log")" "1"

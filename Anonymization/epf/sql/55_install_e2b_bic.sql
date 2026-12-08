@@ -556,9 +556,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_bic AS
                  || ' AND t.code <> TO_CHAR(t.ref_bank_branche_id))';
       END IF;
 
-      EXECUTE IMMEDIATE 'UPDATE ' || c_epf_owner || '.' || p_tab || ' t SET ' || v_set
-                     || ' WHERE ' || v_where;
-      v_rows := SQL%ROWCOUNT;
+      -- In batches on a big table (epf_anon_engine.run_batched): a replacement maps to
+      -- itself, so a run that stopped goes on where its batches ended.
+      v_rows := epf_anon_engine.run_batched('BIC|' || p_tab, p_tab, LOWER(p_tab),
+                   'UPDATE /*+ {ROWID:t} */ ' || c_epf_owner || '.' || p_tab || ' t SET ' || v_set
+                || ' WHERE (' || v_where || '){RANGE:t}');
       log_step(p_run_id, 'BIC_CODES', p_tab, 'OK', v_rows, seconds_since(v_start));
    END translate_table;
 
@@ -590,7 +592,10 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_bic AS
       log_step(p_run_id, 'BIC_VERIFY', 'E2B BIC columns', 'OK', 0, seconds_since(v_start));
    END verify_tables;
 
-   PROCEDURE record_map(p_run_id IN NUMBER) IS
+   -- Records what was added to the map since the last call, and forgets it: first the
+   -- parts the plan allocated (committed with the first batch, so that a run that
+   -- stopped goes on with the same replacements), then the whole BICs put together.
+   PROCEDURE record_map(p_run_id IN NUMBER, p_what IN VARCHAR2) IS
       v_key   VARCHAR2(4000);
       v_rows  PLS_INTEGER := 0;
    BEGIN
@@ -604,8 +609,9 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_bic AS
          v_rows := v_rows + 1;
          v_key := g_added.NEXT(v_key);
       END LOOP;
+      g_added.DELETE;
       log_step(p_run_id, 'BIC_MAP', 'component_map', 'OK', v_rows,
-               'Parts and BICs first seen in EPF, recorded with run_id NULL.');
+               p_what || ' first seen in EPF, recorded with run_id NULL.');
    END record_map;
 
    FUNCTION table_has_hash(p_tab IN VARCHAR2) RETURN BOOLEAN IS
@@ -617,16 +623,19 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_bic AS
    END table_has_hash;
 
    -- Same hash rules as E2b codes: payments by GetPaymentHash's formula without
-   -- its log; bulks and reference tables by the application functions.
+   -- its log; bulks and reference tables by the application functions. By pages
+   -- of 500 primary keys, each committed on a big table (epf_anon_engine.page_done): a run
+   -- stopped here goes on after the last page.
    PROCEDURE refresh_hashes(p_run_id IN NUMBER) IS
-      TYPE t_cursor IS REF CURSOR;
       TYPE t_ids IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
       TYPE t_hashes IS TABLE OF VARCHAR2(128) INDEX BY PLS_INTEGER;
-      v_cursor t_cursor;
+      c_first  CONSTANT NUMBER := -1E125;
       v_ids    t_ids;
       v_hashes t_hashes;
       v_char   VARCHAR2(32767);
       v_rows   NUMBER;
+      v_read   NUMBER;
+      v_last   NUMBER;
       v_start  PLS_INTEGER;
       v_tab    VARCHAR2(30);
       v_pk     VARCHAR2(30);
@@ -634,9 +643,12 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_bic AS
    BEGIN
       v_start := DBMS_UTILITY.GET_TIME;
       v_rows := 0;
-      OPEN v_cursor FOR 'SELECT payment_id FROM ' || c_epf_owner || '.payment';
+      v_read := 0;
+      v_last := epf_anon_engine.page_from('BIC|HASH|PAYMENT', 'PAYMENT');
       LOOP
-         FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+         EXECUTE IMMEDIATE 'SELECT payment_id FROM ' || c_epf_owner || '.payment WHERE payment_id > :1'
+                        || ' ORDER BY payment_id FETCH FIRST 500 ROWS ONLY'
+            BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
          EXIT WHEN v_ids.COUNT = 0;
          v_hashes.DELETE;
          FOR i IN 1 .. v_ids.COUNT LOOP
@@ -657,17 +669,23 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_bic AS
              WHERE payment_id = v_ids(i) AND v_hashes(i) IS NOT NULL
                AND NVL(hashcode, CHR(0)) <> v_hashes(i);
          v_rows := v_rows + SQL%ROWCOUNT;
+         v_read := v_read + v_ids.COUNT;
+         v_last := v_ids(v_ids.COUNT);
+         epf_anon_engine.page_done('BIC|HASH|PAYMENT', 'payment hashes', v_last, v_read, v_rows);
       END LOOP;
-      CLOSE v_cursor;
+      epf_anon_engine.page_end('BIC|HASH|PAYMENT');
       warn_failed(p_run_id, 'PAYMENT', v_failed);
       v_failed := 0;
       log_step(p_run_id, 'BIC_HASH', 'PAYMENT', 'OK', v_rows, seconds_since(v_start));
 
       v_start := DBMS_UTILITY.GET_TIME;
       v_rows := 0;
-      OPEN v_cursor FOR 'SELECT bulk_payment_id FROM ' || c_epf_owner || '.bulk_payment';
+      v_read := 0;
+      v_last := epf_anon_engine.page_from('BIC|HASH|BULK_PAYMENT', 'BULK_PAYMENT');
       LOOP
-         FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+         EXECUTE IMMEDIATE 'SELECT bulk_payment_id FROM ' || c_epf_owner || '.bulk_payment WHERE bulk_payment_id > :1'
+                        || ' ORDER BY bulk_payment_id FETCH FIRST 500 ROWS ONLY'
+            BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
          EXIT WHEN v_ids.COUNT = 0;
          v_hashes.DELETE;
          FOR i IN 1 .. v_ids.COUNT LOOP
@@ -685,8 +703,11 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_bic AS
              WHERE bulk_payment_id = v_ids(i) AND v_hashes(i) IS NOT NULL
                AND NVL(hashcode, CHR(0)) <> v_hashes(i);
          v_rows := v_rows + SQL%ROWCOUNT;
+         v_read := v_read + v_ids.COUNT;
+         v_last := v_ids(v_ids.COUNT);
+         epf_anon_engine.page_done('BIC|HASH|BULK_PAYMENT', 'bulk_payment hashes', v_last, v_read, v_rows);
       END LOOP;
-      CLOSE v_cursor;
+      epf_anon_engine.page_end('BIC|HASH|BULK_PAYMENT');
       warn_failed(p_run_id, 'BULK_PAYMENT', v_failed);
       v_failed := 0;
       log_step(p_run_id, 'BIC_HASH', 'BULK_PAYMENT', 'OK', v_rows, seconds_since(v_start));
@@ -696,10 +717,13 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_bic AS
          IF v_tab MEMBER OF g_tables AND table_has_hash(v_tab) THEN
             v_start := DBMS_UTILITY.GET_TIME;
             v_rows := 0;
+            v_read := 0;
             v_pk := v_tab || '_ID';
-            OPEN v_cursor FOR 'SELECT ' || v_pk || ' FROM ' || c_epf_owner || '.' || v_tab;
+            v_last := epf_anon_engine.page_from('BIC|HASH|' || v_tab, v_tab);
             LOOP
-               FETCH v_cursor BULK COLLECT INTO v_ids LIMIT 500;
+               EXECUTE IMMEDIATE 'SELECT ' || v_pk || ' FROM ' || c_epf_owner || '.' || v_tab || ' WHERE ' || v_pk
+                              || ' > :1 ORDER BY ' || v_pk || ' FETCH FIRST 500 ROWS ONLY'
+                  BULK COLLECT INTO v_ids USING NVL(v_last, c_first);
                EXIT WHEN v_ids.COUNT = 0;
                v_hashes.DELETE;
                FOR i IN 1 .. v_ids.COUNT LOOP
@@ -718,19 +742,16 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_bic AS
                      || ' AND :3 IS NOT NULL AND NVL(hashcode, CHR(0)) <> :4'
                      USING v_hashes(i), v_ids(i), v_hashes(i), v_hashes(i);
                v_rows := v_rows + SQL%ROWCOUNT;
+               v_read := v_read + v_ids.COUNT;
+               v_last := v_ids(v_ids.COUNT);
+               epf_anon_engine.page_done('BIC|HASH|' || v_tab, LOWER(v_tab) || ' hashes', v_last, v_read, v_rows);
             END LOOP;
-            CLOSE v_cursor;
+            epf_anon_engine.page_end('BIC|HASH|' || v_tab);
             warn_failed(p_run_id, v_tab, v_failed);
             v_failed := 0;
             log_step(p_run_id, 'BIC_HASH', v_tab, 'OK', v_rows, seconds_since(v_start));
          END IF;
       END LOOP;
-   EXCEPTION
-      WHEN OTHERS THEN
-         IF v_cursor%ISOPEN THEN
-            CLOSE v_cursor;
-         END IF;
-         RAISE;
    END refresh_hashes;
 
    PROCEDURE assert_run(p_run_id IN NUMBER, p_mode IN VARCHAR2) IS
@@ -756,30 +777,36 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_bic AS
    END rehearse;
 
    PROCEDURE apply_bic(p_run_id IN NUMBER) IS
+      v_code  PLS_INTEGER;
       v_error VARCHAR2(4000);
+      v_list  VARCHAR2(4000);
       v_start PLS_INTEGER := DBMS_UTILITY.GET_TIME;
    BEGIN
       assert_run(p_run_id, 'E2B_EXEC');
       load_entries;
       FOR i IN 1 .. g_tables.COUNT LOOP
-         EXECUTE IMMEDIATE 'LOCK TABLE ' || c_epf_owner || '.' || g_tables(i) || ' IN EXCLUSIVE MODE';
+         v_list := v_list || g_tables(i) || ',';
       END LOOP;
-      EXECUTE IMMEDIATE 'LOCK TABLE ' || c_meta_owner || '.component_map IN EXCLUSIVE MODE';
+      epf_anon_engine.hold('BIC', v_list || c_meta_owner || '.COMPONENT_MAP');
       plan(p_run_id);
+      record_map(p_run_id, 'Parts');
       FOR i IN 1 .. g_tables.COUNT LOOP
          translate_table(p_run_id, g_tables(i));
       END LOOP;
       verify_tables(p_run_id);
-      record_map(p_run_id);
+      record_map(p_run_id, 'BICs');
       refresh_hashes(p_run_id);
+      epf_anon_engine.part_done('BIC');
       COMMIT;
       log_step(p_run_id, 'APPLY', 'E2B BIC', 'OK', g_tables.COUNT,
                'BIC values replaced; component_map extended; hashes refreshed. ' || seconds_since(v_start));
    EXCEPTION
       WHEN OTHERS THEN
+         v_code := SQLCODE;
          v_error := SUBSTR(SQLERRM, 1, 4000);
          ROLLBACK;
-         log_step(p_run_id, 'APPLY', 'E2B BIC', 'ERROR', 0, 'Rolled back: ' || v_error);
+         log_step(p_run_id, 'APPLY', 'E2B BIC', CASE WHEN v_code = -20850 THEN 'STOPPED' ELSE 'ERROR' END, 0,
+                  epf_anon_engine.part_note(v_error));
          RAISE;
    END apply_bic;
 END epf_e2b_bic;

@@ -101,7 +101,7 @@ function Get-ColumnFigures {
         if (-not $mine) { continue }
         $fig.Statuses += $s.Status
         if ($s.Status -eq 'REVIEW') { $fig.Review += $s.Rows; continue }
-        if ($s.Status -eq 'OK' -or $s.Status -eq 'DRYRUN') { $fig.Rows += $s.Rows; $fig.X += $s.X }
+        if (@('OK', 'DRYRUN', 'STOPPED', 'ERROR') -contains $s.Status) { $fig.Rows += $s.Rows; $fig.X += $s.X }
         $fig.Ms += $s.Ms
     }
     $rank = @{ 'FAIL' = 5; 'REVIEW' = 4; 'DISABLED' = 3; 'WARN' = 2; 'PASS' = 1; 'SKIP' = 0; 'INFO' = 0 }
@@ -181,7 +181,7 @@ function Write-HtmlReport {
         'FAILED' {
             $class = 'bad'; $badge = 'Failed'
             if ($fig.Rows -gt 0 -and -not $dry) {
-                $lead = '<strong>The run failed after ' + (& $N $fig.Rows) + ' rows were changed.</strong> Each table or column is its own transaction: nothing is half done, and the triggers of OP were enabled again. A new run resumes with the same translations. Exit code 1.'
+                $lead = '<strong>The run failed after ' + (& $N $fig.Rows) + ' rows were changed.</strong> Each table or column is committed once done, a big table batch by batch, and the triggers of OP were enabled again. A new run finishes what is left, with the same translations. Exit code 1.'
             } else {
                 $lead = '<strong>The run failed.</strong> Nothing in OP was changed. Exit code 1.'
             }
@@ -189,7 +189,7 @@ function Write-HtmlReport {
         'STOPPED' {
             $class = 'warn'; $badge = 'Stopped'
             if ($fig.Rows -gt 0 -and -not $dry) {
-                $lead = '<strong>Stopped on request, after ' + (& $N $fig.Rows) + ' rows were changed.</strong> Every table or column done is complete, and the triggers of OP were enabled again. A new run resumes from there with the same translations. Exit code 5.'
+                $lead = '<strong>Stopped on request, after ' + (& $N $fig.Rows) + ' rows were changed.</strong> Every table or column done is complete, a big table stopped between two batches keeps the batches done, and the triggers of OP were enabled again. A new run resumes from there with the same translations. Exit code 5.'
             } else {
                 $lead = '<strong>Stopped on request.</strong> Nothing was changed. Exit code 5.'
             }
@@ -431,6 +431,7 @@ function Write-HtmlReport {
         $rows += ,@('Master bank details', $bankWord[$m['mask_bank_account_details']], '', '')
         $rows += ,@('Transaction IBAN/RIB', $bankWord[$m['mask_transaction_bank_details']], '', '')
         $options = 'APPROVE_STRUCTURE_ONLY_ACCOUNTS=' + $m['approve_structure_only_accounts'] + ', PARALLEL_DEGREE=' + $m['parallel_degree'] +
+                   ', BATCH_SIZE=' + $m['batch_size'] + ', BATCH_MIN_ROWS=' + $m['batch_min_rows'] +
                    ', FAIL_ON_MISSING_OBJECT=' + $m['fail_on_missing_object'] + ', CUSTOM_INVENTORY=' + $m['custom_inventory'] +
                    ' (' + $m['inventory_site'] + ' items)'
         $cards.Add((Get-HtmlCard 'Switches' ((Get-HtmlTable @('Category', 'Rename codes', 'Labels', 'Attributes') $rows) +

@@ -209,7 +209,7 @@ function Start-Flow {
     foreach ($k in $script:PartKeys) {
         $kinds[$k] = [pscustomobject]@{ Name = $script:PartNames[$k]; Seen = $false; Shown = $false; Done = [double]0;
                                         Total = [double]0; Rows = [double]0; Ms = [double]0; Pct = [double]0;
-                                        InPhase = [double]0; Objects = @{}; By = '' }
+                                        InPhase = [double]0; Objects = @{}; By = ''; Keeps = $false; Kept = [double]0 }
     }
     $script:Run.Flow = [pscustomobject]@{
         Steps = @($Steps); N = 0; Started = (Get-Date); Open = $false; Kinds = $kinds;
@@ -377,7 +377,9 @@ function Add-FlowStep {
 # A part of the work as the engine marks it (its SLICE rows: the part is the
 # object, its tables the rows): begun, with the number of its tables; done,
 # with its time - its line is shown at once; skipped, done by an earlier run;
-# refused by its own checks; failed.
+# refused by its own checks; stopped between two batches or failed, with the
+# rows its committed batches changed (rule KEPT: they stay, a new run
+# finishes the part).
 function Add-SliceStep {
     param($Step)
     $key = Get-KindKey $Step.Object
@@ -396,7 +398,16 @@ function Add-SliceStep {
             if (-not $kind.Shown) { Show-KindLine $kind 'skipped' }
         }
         'BLOCK' { if (-not $kind.Shown) { Show-KindLine $kind 'refused' } }
-        'ERROR' { if (-not $kind.Shown) { Show-KindLine $kind 'FAILED' } }
+        'STOPPED' {
+            $kind.Keeps = $true
+            $kind.Kept = $Step.Rows
+            if (-not $kind.Shown) { Show-KindLine $kind 'stopped' }
+        }
+        'ERROR' {
+            if ([string]$Step.Rule -ceq 'KEPT') { $kind.Keeps = $true }
+            $kind.Kept = $Step.Rows
+            if (-not $kind.Shown) { Show-KindLine $kind 'FAILED' }
+        }
     }
 }
 
@@ -423,7 +434,7 @@ function Show-EndedKinds {
 # The final line of a part: done, with its tables, rows and time; skipped,
 # done by an earlier run; refused; or how far it got when the run stopped or
 # failed during it - in a run, a part that did not end is undone, for it is
-# one transaction.
+# one transaction, but for the batches it committed (Keeps): they stay.
 function Show-KindLine {
     param($Kind, [string]$State)
     $Kind.Shown = $true
@@ -457,6 +468,8 @@ function Show-KindLine {
             (Format-Count $done) + ' of ' + (Format-Count $count) + ' tables'
     if ($script:Run.DryRun) {
         $line = $line + ' . ' + (Format-Count $Kind.Rows) + ' values'
+    } elseif ($Kind.Keeps) {
+        $line = $line + ': ' + (Format-Count $Kind.Kept) + ' rows kept, a new run finishes the part'
     } else {
         $line = $line + ': the part is undone'
     }
@@ -566,9 +579,17 @@ function Show-FlowStatus {
             $text = $text + ' . ' + $p.Object
             if ($longPct -ge 0) { $text = $text + ' ' + [int]$longPct + '%' }
         }
-        if ($kind.Rows -gt 0) {
-            if ($state.DryRun) { $text = $text + ' . ' + (Format-Count $kind.Rows) + ' values' }
-            else { $text = $text + ' . ' + (Format-Count $kind.Rows) + ' rows' }
+        # A big table changed in batches (or its hashes by pages): the batch
+        # under way, and the rows its batches have committed with the rows
+        # logged.
+        $rows = $kind.Rows
+        if ($null -ne $Poll.PSObject.Properties['Batch'] -and $null -ne $Poll.Batch) {
+            $text = $text + ', batch ' + (Format-Count $Poll.Batch.No) + ' of ~' + (Format-Count $Poll.Batch.About)
+            $rows = $rows + $Poll.Batch.Rows
+        }
+        if ($rows -gt 0) {
+            if ($state.DryRun) { $text = $text + ' . ' + (Format-Count $rows) + ' values' }
+            else { $text = $text + ' . ' + (Format-Count $rows) + ' rows' }
         }
         if ($frac -ge 0.03 -and $p.InPhase -ge 15) {
             $text = $text + ' . ' + (Format-Clock ($p.InPhase * (1 - $frac) / $frac)) + ' left'
@@ -747,7 +768,8 @@ function Split-Fields {
 # The lines of results.sql (the results.txt of a run folder), as one object:
 #   Run           the run, when there is an ANON_R_RUN line
 #   TxKept        $true when the run kept the bank details of the payments
-#   Parts         by part key: Status, Tables, Rows, Ms, By, Msg
+#   Parts         by part key: Status, Tables, Rows, Ms, By, Msg, Kept ($true:
+#                 it stopped or failed between two batches, and keeps them)
 #   Checks, Items, Steps, Unclassified (and UncCount), the triggers, Verify
 function ConvertFrom-Results {
     param([string[]]$Lines)
@@ -760,7 +782,7 @@ function ConvertFrom-Results {
         Verify = (New-Object 'System.Collections.Generic.List[object]')
     }
     foreach ($k in $script:PartKeys) {
-        $r.Parts[$k] = [pscustomobject]@{ Status = ''; Tables = [double]0; Rows = [double]0; Ms = [double]0; By = ''; Msg = '' }
+        $r.Parts[$k] = [pscustomobject]@{ Status = ''; Tables = [double]0; Rows = [double]0; Ms = [double]0; By = ''; Msg = ''; Kept = $false }
     }
     if ($null -eq $Lines) { return $r }
     $checkLines = New-Object 'System.Collections.Generic.List[string]'
@@ -780,10 +802,10 @@ function ConvertFrom-Results {
             }
             'ANON_R_CONFIG' { $r.TxKept = ($line -cmatch '"mask_transaction_bank_details"\s*:\s*"N"') }
             'ANON_R_SLICE' {
-                $f = Split-Fields $line 8
+                $f = Split-Fields $line 9
                 if ($script:PartKeys -cnotcontains $f[1]) { continue }
                 $r.Parts[$f[1]] = [pscustomobject]@{ Status = $f[2]; Tables = (ConvertTo-Number $f[3]); Rows = (ConvertTo-Number $f[4]);
-                                                     Ms = (ConvertTo-Number $f[5]); By = $f[6]; Msg = $f[7] }
+                                                     Ms = (ConvertTo-Number $f[5]); By = $f[6]; Msg = $f[7]; Kept = ($f[8] -ceq 'Y') }
             }
             'ANON_R_TABLES' { $r.TablesChanged = ConvertTo-Number (Split-Fields $line 0 2)[1] }
             'ANON_R_ITEM' {
@@ -829,7 +851,7 @@ function Get-Figures {
     param($Results)
     $fig = [pscustomobject]@{
         Rows = [double]0; Tables = $Results.TablesChanged;
-        PartsDone = 0; PartsSkipped = 0; PartsRefused = 0; PartsFailed = 0; PartsNotRun = 0; SkippedBy = '';
+        PartsDone = 0; PartsSkipped = 0; PartsRefused = 0; PartsStopped = 0; PartsFailed = 0; PartsNotRun = 0; PartsKept = 0; SkippedBy = '';
         Review = (New-Object 'System.Collections.Generic.List[object]'); ReviewRows = [double]0; ReviewColumns = 0;
         VFailed = 0; VReview = 0; VReviewRows = [double]0;
         NotHere = 0; TablesNotHere = 0; ColumnsNotHere = 0;
@@ -845,8 +867,10 @@ function Get-Figures {
             if ($p.By -ne '' -and $by -cnotcontains $p.By) { $by += $p.By }
         }
         elseif ($p.Status -ceq 'BLOCK') { $fig.PartsRefused++ }
+        elseif ($p.Status -ceq 'STOPPED') { $fig.PartsStopped++ }
         elseif ($p.Status -ceq 'ERROR' -or $p.Status -ceq 'BEGUN') { $fig.PartsFailed++ }
         else { $fig.PartsNotRun++ }
+        if ($p.Kept) { $fig.PartsKept++ }
     }
     $fig.SkippedBy = $by -join ', '
     # A REVIEW column that holds values: its REVIEW_CHECK step, with the
@@ -1013,7 +1037,8 @@ function Show-WorkTable {
 }
 
 # One part: its tables, its rows (or values) and its time; how it ended when
-# it was not done here.
+# it was not done here. A part that stopped or failed between two batches
+# keeps what they committed (its rows, "kept"): a new run finishes it.
 function Show-WorkRow {
     param($Results, [string]$Key, [bool]$DryRun)
     $p = $Results.Parts[$Key]
@@ -1025,10 +1050,17 @@ function Show-WorkRow {
         $rows = 'refused'
         if ($DryRun) { $rows = 'would refuse' }
         $color = 'Red'
+    } elseif ($p.Kept -and -not $DryRun) {
+        if ($p.Status -ceq 'BEGUN') { $rows = 'batches kept' } else { $rows = $rows + ' kept' }
+        $color = 'Red'
+        if ($p.Status -ceq 'STOPPED') { $color = 'Yellow' }
     } elseif ($p.Status -ceq 'ERROR' -or $p.Status -ceq 'BEGUN') {
         $rows = 'FAILED, undone'
         if ($DryRun) { $rows = 'FAILED' }
         $color = 'Red'
+    } elseif ($p.Status -ceq 'STOPPED') {
+        $rows = 'stopped'
+        $color = 'Yellow'
     } elseif ($p.Status -cne 'DONE') { $rows = 'not run'; $time = '-'; $color = 'DarkGray' }
     $line = '   ' + $script:PartNames[$Key].PadRight(30) + (Format-Count $p.Tables).PadLeft(7) + $rows.PadLeft(18)
     if (-not $DryRun) { $line = $line + $time.PadLeft(9) }
@@ -1232,8 +1264,9 @@ function Show-RefusedEnd {
     Write-Out ('           Then ' + $script:Launcher + ' /dryrun')
 }
 
-# A run that failed: how far it got, that the part under way was undone and
-# the triggers of OPPAYMENTS enabled again, and that a new run resumes.
+# A run that failed: how far it got, that the part under way was undone - or
+# keeps what its batches committed - and the triggers of OPPAYMENTS enabled
+# again, and that a new run resumes.
 function Show-FailedEnd {
     param($State, $Fig)
     $results = $State.Results
@@ -1244,9 +1277,14 @@ function Show-FailedEnd {
         else { Write-Wrapped '  FAILED   ' 'Nothing in OPPAYMENTS was changed.' 'Red' }
     } elseif ($State.DryRun) {
         Write-Wrapped '  FAILED   ' 'The count could not run to its end. Nothing was changed.' 'Red'
+    } elseif ($worked -and $Fig.PartsKept -gt 0) {
+        Write-Wrapped '  FAILED   ' ((Format-Plural $Fig.Rows 'row') + ' were changed before it failed. The parts before it are complete, and the part under way keeps what its batches committed: a new run finishes it. ' +
+                                    (Get-TriggersWords $results)) 'Red'
     } elseif ($worked) {
         Write-Wrapped '  FAILED   ' ((Format-Plural $Fig.Rows 'row') + ' were changed before it failed. Each part is its own transaction: the part under way was undone, the parts before it are complete. ' +
                                     (Get-TriggersWords $results)) 'Red'
+    } elseif ($Fig.PartsKept -gt 0) {
+        Write-Wrapped '  FAILED   ' ('The part under way keeps what its batches committed: a new run finishes it. ' + (Get-TriggersWords $results)) 'Red'
     } else {
         Write-Wrapped '  FAILED   ' ('Nothing in OPPAYMENTS was changed: the part under way was undone. ' + (Get-TriggersWords $results)) 'Red'
     }
@@ -1258,12 +1296,14 @@ function Show-FailedEnd {
         if (-not $seen.Add($text)) { continue }
         Write-Wrapped '   - ' $text 'Red'
     }
-    if ($Fig.PartsDone -gt 0 -or $Fig.PartsSkipped -gt 0) {
+    if ($Fig.PartsDone -gt 0 -or $Fig.PartsSkipped -gt 0 -or $Fig.PartsKept -gt 0) {
         Write-Out ''
         Show-WorkTable $results $Fig $State.DryRun
     }
     Write-Out ''
-    Write-Wrapped '  Next     ' 'report.txt has the full output. Once the cause is removed, the same command resumes from the first part not done.'
+    $after = '.'
+    if ($Fig.PartsKept -gt 0) { $after = ', after the batches it kept.' }
+    Write-Wrapped '  Next     ' ('report.txt has the full output. Once the cause is removed, the same command resumes from the first part not done' + $after)
 }
 
 function Show-StoppedEnd {
@@ -1272,15 +1312,19 @@ function Show-StoppedEnd {
     if ($State.DryRun -or $Fig.Rows -eq 0) {
         Write-Wrapped '  STOPPED   ' 'On request. Nothing was changed.' 'Yellow'
     } else {
-        Write-Wrapped '  STOPPED   ' ('On request, after ' + (Format-Plural $Fig.Rows 'row') + ' were changed. Every part done is complete. ' +
+        $kept = ''
+        if ($Fig.PartsKept -gt 0) { $kept = ', and the part under way keeps what its batches committed: the same command finishes it' }
+        Write-Wrapped '  STOPPED   ' ('On request, after ' + (Format-Plural $Fig.Rows 'row') + ' were changed. Every part done is complete' + $kept + '. ' +
                                      (Get-TriggersWords $State.Results)) 'Yellow'
     }
     Write-Rule 'Yellow'
-    if (-not $State.DryRun -and $Fig.PartsDone -gt 0) {
+    if (-not $State.DryRun -and ($Fig.PartsDone -gt 0 -or $Fig.PartsKept -gt 0)) {
         Show-WorkTable $State.Results $Fig $false
         Write-Out ''
     }
-    Write-Wrapped '  Next     ' ('the same command resumes from the first part not done: ' + $script:Launcher)
+    $after = ''
+    if ($Fig.PartsKept -gt 0) { $after = ', after its last batch' }
+    Write-Wrapped '  Next     ' ('the same command resumes from the first part not done' + $after + ': ' + $script:Launcher)
 }
 
 # The report in the browser: written in the run folder, said where it is, and

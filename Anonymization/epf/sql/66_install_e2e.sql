@@ -230,6 +230,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2e AS
                || ' IS NOT NULL AND t.' || p_col || ' <> :2 AND (' || p_cat || ') = :3'
                USING placeholder(k.cat), placeholder(k.cat), k.cat;
             v_rows := SQL%ROWCOUNT;
+            epf_anon_engine.part_rows(v_rows);
          ELSE
             EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM ' || c_epf_owner || '.' || p_tab || ' t WHERE t.' || p_col
                || ' IS NOT NULL AND t.' || p_col || ' <> :1 AND (' || p_cat || ') = :2'
@@ -268,6 +269,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2e AS
             EXECUTE IMMEDIATE 'UPDATE ' || c_epf_owner || '.admin_directory SET ' || v_cols || ' = :1 WHERE ' || v_cols || ' IS NOT NULL AND ' || v_cols || ' <> :2'
                USING placeholder(CASE k WHEN 1 THEN 'SECRET' ELSE 'PATH' END), placeholder(CASE k WHEN 1 THEN 'SECRET' ELSE 'PATH' END);
             v_rows := SQL%ROWCOUNT;
+            epf_anon_engine.part_rows(v_rows);
          ELSE
             EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM ' || c_epf_owner || '.admin_directory WHERE ' || v_cols || ' IS NOT NULL AND ' || v_cols || ' <> :1'
                INTO v_rows USING placeholder(CASE k WHEN 1 THEN 'SECRET' ELSE 'PATH' END);
@@ -361,6 +363,9 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2e AS
          END IF;
       END LOOP;
       CLOSE c;
+      IF p_apply THEN
+         epf_anon_engine.part_rows(v_rows);
+      END IF;
       log_step(p_run_id, CASE WHEN p_apply THEN 'RESET_APPLY' ELSE 'RESET_COUNT' END, 'admin_user.password', 'RESET', 'OK', v_rows,
                'users=' || v_total
                || CASE WHEN v_fixed THEN ' fixed bcrypt of EPF (the application''s bcrypt does not run here: '
@@ -375,24 +380,42 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2e AS
    END run_reset;
 
    -- Compares (and when p_update recomputes) the data hash of p_limit rows chosen at random
-   -- (NULL = all rows).
+   -- (NULL = all rows). A recompute goes by pages of 500 primary keys, each committed on a big table
+   -- (epf_anon_engine.page_done), from the first key: it changes only stale hashes, so a
+   -- run that stopped during it does it again.
    FUNCTION scan_hash(p_tab IN VARCHAR2, p_pk IN VARCHAR2, p_limit IN PLS_INTEGER, p_update IN BOOLEAN, p_failed OUT NUMBER) RETURN NUMBER IS
       TYPE t_cursor IS REF CURSOR;
       TYPE t_ids IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
       TYPE t_hashes IS TABLE OF VARCHAR2(128) INDEX BY PLS_INTEGER;
+      c_first  CONSTANT NUMBER := -1E125;
       v_cursor t_cursor;
       v_ids    t_ids;
       v_old    t_hashes;
       v_new    t_hashes;
       v_stale  NUMBER := 0;
+      v_read   NUMBER := 0;
+      v_last   NUMBER := c_first;
+      v_before NUMBER;
+      v_paged  BOOLEAN := p_update AND p_limit IS NULL;
    BEGIN
       p_failed := 0;
-      OPEN v_cursor FOR 'SELECT ' || p_pk || ', hashcode FROM ' || c_epf_owner || '.' || p_tab
-         || CASE WHEN p_limit IS NOT NULL THEN ' ORDER BY DBMS_RANDOM.VALUE FETCH FIRST ' || p_limit || ' ROWS ONLY' END;
+      IF v_paged THEN
+         epf_anon_engine.page_start(p_tab);
+      ELSE
+         OPEN v_cursor FOR 'SELECT ' || p_pk || ', hashcode FROM ' || c_epf_owner || '.' || p_tab
+            || CASE WHEN p_limit IS NOT NULL THEN ' ORDER BY DBMS_RANDOM.VALUE FETCH FIRST ' || p_limit || ' ROWS ONLY' END;
+      END IF;
       LOOP
-         FETCH v_cursor BULK COLLECT INTO v_ids, v_old LIMIT 500;
+         IF v_paged THEN
+            EXECUTE IMMEDIATE 'SELECT ' || p_pk || ', hashcode FROM ' || c_epf_owner || '.' || p_tab
+                           || ' WHERE ' || p_pk || ' > :1 ORDER BY ' || p_pk || ' FETCH FIRST 500 ROWS ONLY'
+               BULK COLLECT INTO v_ids, v_old USING v_last;
+         ELSE
+            FETCH v_cursor BULK COLLECT INTO v_ids, v_old LIMIT 500;
+         END IF;
          EXIT WHEN v_ids.COUNT = 0;
          v_new.DELETE;
+         v_before := v_stale;
          FOR i IN 1 .. v_ids.COUNT LOOP
             BEGIN
                v_new(i) := epf_utils.getdatahashcode(v_ids(i), p_pk, p_tab);
@@ -414,8 +437,19 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2e AS
                   || ' = :2 AND :3 IS NOT NULL AND NVL(hashcode, CHR(0)) <> :4'
                   USING v_new(i), v_ids(i), v_new(i), v_new(i);
          END IF;
+         IF v_paged THEN
+            -- The hashes of the page, kept with it (the rows of the part).
+            epf_anon_engine.part_rows(v_stale - v_before);
+            v_read := v_read + v_ids.COUNT;
+            v_last := v_ids(v_ids.COUNT);
+            epf_anon_engine.page_done('CONFIG|HASH|' || p_tab, LOWER(p_tab) || ' hashes', v_last, v_read, v_stale);
+         END IF;
       END LOOP;
-      CLOSE v_cursor;
+      IF v_paged THEN
+         epf_anon_engine.page_end('CONFIG|HASH|' || p_tab);
+      ELSE
+         CLOSE v_cursor;
+      END IF;
       RETURN v_stale;
    EXCEPTION
       WHEN OTHERS THEN
@@ -470,7 +504,10 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2e AS
          END IF;
          EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM (SELECT 1 FROM ' || c_epf_owner || '.' || t.tab || ' WHERE ROWNUM <= ' || (c_big_table + 1) || ')' INTO v_rows;
          v_shown := CASE WHEN v_rows > c_big_table THEN 'more than ' || c_big_table ELSE TO_CHAR(v_rows) END;
-         IF v_rows > c_big_table THEN
+         -- A recompute an earlier run stopped during is done again, whatever a sample says: the rows
+         -- it had not reached yet may be too few for one.
+         IF v_rows > c_big_table
+            AND NOT (p_apply AND NVL(epf_anon_engine.batch_state('CONFIG|HASH|' || t.tab), '-') = 'PART') THEN
             v_stale := scan_hash(t.tab, v_pk, c_sample_rows, FALSE, v_failed);
             IF v_stale = 0 THEN
                log_step(p_run_id, 'HASH_CHECK', t.tab, 'HASH', 'OK', 0,
@@ -508,7 +545,9 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2e AS
    END rehearse;
 
    PROCEDURE apply_e2e(p_run_id IN NUMBER) IS
+      v_code  PLS_INTEGER;
       v_error VARCHAR2(4000);
+      v_list  VARCHAR2(4000);
       v_start PLS_INTEGER := DBMS_UTILITY.GET_TIME;
    BEGIN
       assert_run(p_run_id, 'E2E_EXEC');
@@ -516,18 +555,23 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2e AS
       -- The REVIEW columns: logged by the run's checks (epf_anon_engine.preflight), left as they are.
       FOR t IN (SELECT table_name FROM all_tables WHERE owner = c_epf_owner
                    AND table_name IN ('ADMIN_USER', 'ADMIN_PARAMETER', 'ADMIN_DIRECTORY', 'ADMIN_APP_PROPERTIES')) LOOP
-         EXECUTE IMMEDIATE 'LOCK TABLE ' || c_epf_owner || '.' || t.table_name || ' IN EXCLUSIVE MODE';
+         v_list := v_list || CASE WHEN v_list IS NOT NULL THEN ',' END || t.table_name;
       END LOOP;
+      -- Held again after each page of hashes commits.
+      epf_anon_engine.hold('CONFIG', v_list);
       run_inert(p_run_id, TRUE);
       run_reset(p_run_id, TRUE);
       run_hash(p_run_id, TRUE);
+      epf_anon_engine.part_done('CONFIG');
       COMMIT;
       log_step(p_run_id, 'APPLY', 'E2E', NULL, 'OK', 0, 'Placeholders set, passwords reset, hashes recomputed. ' || seconds_since(v_start));
    EXCEPTION
       WHEN OTHERS THEN
+         v_code := SQLCODE;
          v_error := SUBSTR(SQLERRM, 1, 4000);
          ROLLBACK;
-         log_step(p_run_id, 'APPLY', 'E2E', NULL, 'ERROR', 0, 'Rolled back: ' || v_error);
+         log_step(p_run_id, 'APPLY', 'E2E', NULL, CASE WHEN v_code = -20850 THEN 'STOPPED' ELSE 'ERROR' END, 0,
+                  epf_anon_engine.part_note(v_error));
          RAISE;
    END apply_e2e;
 END epf_e2e;

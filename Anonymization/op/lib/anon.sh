@@ -127,6 +127,9 @@ PENDING_STOP=0
 STOP_ASKED=0
 STOP_KEYS=0
 
+# 1 once run/tune.sql has set the undo for the work: put back at its end.
+TUNED=0
+
 declare -A SET FILE_SETTINGS
 INV_TABLE=(); INV_COLUMN=(); INV_RULE=(); INV_CATEGORY=(); INV_NOTES=(); INV_SOURCE=(); INV_SQL=()
 
@@ -232,6 +235,7 @@ exit_tool() {   # CODE [MESSAGE]
     if [ -n "${2:-}" ]; then
         if (( $1 == 0 )); then write_out " $2"; else write_out " $2" Red; fi
     fi
+    untune_database
     stop_children
     exit "$1"
 }
@@ -282,8 +286,9 @@ Every run, dry runs included, leaves a folder in op/logs:
   inventory.sql  the inventory as it was loaded
 
 Ctrl+C - or kill -INT <pid> from another terminal - asks the run to stop
-after the table or column it is working on; it enables the triggers of OP
-again and ends. A new run resumes from there with the same translations.
+after the table, column or batch it is working on (a big table is changed in
+batches, each committed); it enables the triggers of OP again and ends. A new
+run resumes from there with the same translations.
 If the terminal closes, the run goes on to its end and leaves its folder.
 
 Exit codes
@@ -1045,7 +1050,7 @@ check_stop() {
     while (( PENDING_STOP > 0 )); do
         PENDING_STOP=$((PENDING_STOP - 1))
         if (( STOP_ASKED )); then
-            write_out ' Stop already asked for: the run stops after the table or column it works on.' Yellow
+            write_out ' Stop already asked for: the run stops after the table, column or batch it works on.' Yellow
         else
             STOP_ASKED=1
             request_stop
@@ -1141,7 +1146,7 @@ request_stop() {
         write_out ' Ctrl+C: stopping once the step under way ends. Nothing has been changed yet.' Yellow
         return
     fi
-    write_out ' Ctrl+C: the run stops after the table or column it works on, then enables the triggers of OP again.' Yellow
+    write_out ' Ctrl+C: the run stops after the table, column or batch it works on, then enables the triggers of OP again.' Yellow
     if (( MONITOR < 0 )); then
         write_out " The monitor session is not available: run op/sql/run/stop.sql $RUN_ID as OP to stop it." Yellow
         return
@@ -1169,7 +1174,7 @@ update_live_view() {   # [RUN|VERIFY]
         show_flow_status none
         return
     fi
-    P_HAS_PROGRESS=0; P_HAS_LONGOP=0; P_VERIFY=()
+    P_HAS_PROGRESS=0; P_HAS_LONGOP=0; P_HAS_BATCH=0; P_VERIFY=()
     # poll.sql returns 500 rows of the log at most: read on until it is
     # caught up.
     POLL_STEPS=500
@@ -1244,6 +1249,14 @@ read_poll_lines() {   # LINES...
                 P_HAS_LONGOP=1
                 to_int P_PCT "${f[1]}"
             fi
+        elif [[ $line == 'ANON_BATCH|'* ]]; then
+            # A big table changed in batches: the batch under way, about how
+            # many, and the rows they have changed so far (not logged yet).
+            split_fields f "$line" 4
+            if (( ${#f[@]} == 4 )); then
+                P_HAS_BATCH=1
+                to_int P_BATCH "${f[1]}"; to_int P_BATCH_ABOUT "${f[2]}"; to_int P_BATCH_ROWS "${f[3]}"
+            fi
         elif [[ $line == 'ANON_VERIFY|'* ]]; then
             split_fields f "$line" 0
             (( ${#f[@]} >= 3 )) && to_int "P_VERIFY[${f[1]}]" "${f[2]}"
@@ -1274,7 +1287,7 @@ write_manifest() {   # STATUS VERDICT EXIT_CODE
     (( STOP_ASKED )) && stop=Y
     m+=("run=$label" "mode=$RUN_MODE" "written_at=$stamp" "tool_version=$RUN_VERSION" "database=$RUN_DATABASE" "connect=$RUN_TNS")
     m+=("tablespace_data=${SET[TABLESPACE_DATA]:-}" "tablespace_index=${SET[TABLESPACE_INDEX]:-}")
-    for key in "${SWITCH_KEYS[@]}" MASK_BANK_ACCOUNT_DETAILS MASK_TRANSACTION_BANK_DETAILS APPROVE_STRUCTURE_ONLY_ACCOUNTS PARALLEL_DEGREE FAIL_ON_MISSING_OBJECT CUSTOM_INVENTORY; do
+    for key in "${SWITCH_KEYS[@]}" MASK_BANK_ACCOUNT_DETAILS MASK_TRANSACTION_BANK_DETAILS APPROVE_STRUCTURE_ONLY_ACCOUNTS PARALLEL_DEGREE BATCH_SIZE BATCH_MIN_ROWS FAIL_ON_MISSING_OBJECT CUSTOM_INVENTORY; do
         m+=("${key,,}=${SET[$key]}")
     done
     m+=("inventory_items=$INV_ITEMS" "inventory_shipped=$INV_SHIPPED" "inventory_site=$INV_SITE" "inventory_here=$INV_HERE")
@@ -1396,6 +1409,8 @@ get_settings() {
     test_given PARALLEL_DEGREE || SET[PARALLEL_DEGREE]=4
     test_given FAIL_ON_MISSING_OBJECT || SET[FAIL_ON_MISSING_OBJECT]=n
     test_given CUSTOM_INVENTORY || SET[CUSTOM_INVENTORY]=inventory_op_custom.csv
+    test_given BATCH_SIZE || SET[BATCH_SIZE]=auto
+    test_given BATCH_MIN_ROWS || SET[BATCH_MIN_ROWS]=100000
     for key in APPROVE_STRUCTURE_ONLY_ACCOUNTS FAIL_ON_MISSING_OBJECT; do
         to_yes_no value "${SET[$key]}"
         [ -z "$value" ] && exit_tool $EXIT_ERROR "$key must be y or n, not \"${SET[$key]}\"."
@@ -1405,6 +1420,22 @@ get_settings() {
     if ! [[ $parallel =~ ^[+]?[0-9]{1,9}$ ]] || (( 10#${parallel#+} < 1 || 10#${parallel#+} > 32 )); then
         exit_tool $EXIT_ERROR "PARALLEL_DEGREE must be a whole number from 1 to 32, not \"${SET[PARALLEL_DEGREE]}\"."
     fi
+    # Big tables are changed in batches (30_install_engine.sql, set_batches):
+    # BATCH_SIZE the rows a batch reads (auto: sized as they go), for a table
+    # of BATCH_MIN_ROWS rows or more.
+    trim value "${SET[BATCH_SIZE]}"
+    if [[ ${value^^} == AUTO || $value =~ ^0{1,12}$ ]]; then
+        SET[BATCH_SIZE]=auto
+    elif [[ $value =~ ^[0-9]{1,12}$ ]]; then
+        SET[BATCH_SIZE]=$((10#$value))
+    else
+        exit_tool $EXIT_ERROR "BATCH_SIZE must be auto (or blank) or a whole number of rows, not \"${SET[BATCH_SIZE]}\"."
+    fi
+    trim value "${SET[BATCH_MIN_ROWS]}"
+    if ! [[ $value =~ ^[0-9]{1,12}$ ]]; then
+        exit_tool $EXIT_ERROR "BATCH_MIN_ROWS must be a whole number of rows, not \"${SET[BATCH_MIN_ROWS]}\"."
+    fi
+    SET[BATCH_MIN_ROWS]=$((10#$value))
     if [[ ${SET[CUSTOM_INVENTORY]} == *[\\/:]* ]]; then
         exit_tool $EXIT_ERROR "CUSTOM_INVENTORY names a file in config/, not a path: \"${SET[CUSTOM_INVENTORY]}\"."
     fi
@@ -1724,6 +1755,7 @@ invoke_run() {
     VERIFY_CODE=''
     VERIFY_LINES=()
     invoke_run_steps
+    untune_database   # on a way out of the steps that has not put it back
     if [ "$RUN_STATUS" = COMPLETED ] && (( ! RUN_DRY )); then invoke_verification; fi
 
     # The figures of the run, read from what it recorded: in the monitor
@@ -1866,11 +1898,15 @@ invoke_run_steps() {
     write_out "         $count new translations recorded"
     if (( STOP_ASKED )); then stop_run; return; fi
 
+    # The undo made ready for the work, put back at its end.
+    tune_database
+    if (( STOP_ASKED )); then stop_run; untune_database; return; fi
+
     # 3. The work.
     start_flow_step APPLY
-    (( STOP_KEYS )) && write_flow_note 'Ctrl+C stops safely after the table or column it works on.' DarkGray
+    (( STOP_KEYS )) && write_flow_note 'Ctrl+C stops safely after the table, column or batch it works on.' DarkGray
     RUN_WORKING=1
-    script_line cmd "$RUN_SQL_DIR/apply.sql"
+    script_line cmd "$RUN_SQL_DIR/apply.sql" "${SET[BATCH_SIZE]}" "${SET[BATCH_MIN_ROWS]}"
     invoke_worker "$cmd"
     lines=("${OUT[@]}")
     RUN_WORKING=0
@@ -1880,12 +1916,67 @@ invoke_run_steps() {
     if (( S_ENDED[WORKER] )) && [ "$RESULT_STATUS" = FAILED ]; then
         complete_flow_step FAILED
         repair_run FAILED
+        untune_database
         return
     fi
     step_word word "$RESULT_STATUS"
     complete_flow_step "$word"
     [ "$RESULT_STATUS" = FAILED ] && write_flow_error "$RESULT_MESSAGE"
+    untune_database
     RUN_STATUS=$RESULT_STATUS
+}
+
+# The undo of the database made ready for the work (run/tune.sql ON, as SYS,
+# in a session of its own): undo_retention 60 s while the run works, so that
+# its batches reuse the undo of the batches before them. Put back at its end
+# (untune_database). What cannot be done is said, and the run goes on with
+# the undo as it is.
+tune_database() {
+    local cmd line
+    local -a f
+    script_line cmd "$RUN_SQL_DIR/tune.sql" ON "$RUN_ID"
+    sql_script SYS tune '' "$cmd"
+    report_add "${OUT[@]}"
+    for line in "${OUT[@]}"; do
+        [[ $line == 'ANON_TUNE|UNDO|'* ]] || continue
+        split_fields f "$line" 0
+        case ${f[2]} in
+            SET)
+                TUNED=1
+                write_out "         undo: retention ${f[3]} s while the run works (it was ${f[4]} s; put back at the end)" ;;
+            KEPT)
+                write_out "         undo: kept as it is (${f[3]})" ;;
+            *)
+                write_out "         undo: not changed (${f[3]:-no reason given}); the run goes on" Yellow ;;
+        esac
+        return 0
+    done
+    write_out "         undo: not changed (${SCRIPT_ERROR:-run/tune.sql gave no answer}); the run goes on" Yellow
+}
+
+# The undo put back as it was before the run (run/tune.sql OFF, as SYS, in a
+# session of its own) once the work has ended, however it ended. Not while
+# the run still works in the database, its session here lost: tune.sql says
+# so, and the screen what to run once it has ended.
+untune_database() {
+    local cmd line byhand="op/sql/run/tune.sql OFF $RUN_ID"
+    (( TUNED )) || return 0
+    TUNED=0
+    script_line cmd "$RUN_SQL_DIR/tune.sql" OFF "$RUN_ID"
+    sql_script SYS tune '' "$cmd"
+    report_add "${OUT[@]}"
+    for line in "${OUT[@]}"; do
+        if [[ $line =~ ^ANON_TUNE[|]UNDO[|]RESTORED[|]([^|]*) ]]; then
+            write_out "         undo: retention back to ${BASH_REMATCH[1]} s"
+            return 0
+        elif [[ $line == 'ANON_TUNE|UNDO|NONE'* ]]; then
+            return 0
+        elif [[ $line =~ ^ANON_TUNE[|]UNDO[|](KEPT|FAILED)[|](.*)$ ]]; then
+            write_out "         undo: not put back (${BASH_REMATCH[2]}); run $byhand as SYS once no run works" Yellow
+            return 0
+        fi
+    done
+    write_out "         undo: not put back (${SCRIPT_ERROR:-run/tune.sql gave no answer}); run $byhand as SYS" Yellow
 }
 
 # A stop asked for between two steps, before the work began: the run ends

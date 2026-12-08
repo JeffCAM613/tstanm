@@ -21,8 +21,10 @@
 -- guarantee, so that the run's own changes can reuse the undo of finished
 -- transactions (a large update otherwise fills a capped undo tablespace:
 -- ORA-30036). The values of before are kept in anon_meta.epf_tune first - an
--- earlier run's, when it did not put them back - and OFF puts them back,
--- unless a run still works. run/recover.sql calls OFF too.
+-- earlier run's, when it did not put them back, or those a run of the OP tool
+-- kept when it set the undo the same way (anon_meta.anon_tune) - and OFF puts
+-- them back, unless a run still works, of EPF or of OP. run/recover.sql
+-- calls OFF too.
 --
 -- Index (ON, for the run only): the hash of a bulk payment, refreshed by the
 -- parts that change payments (account numbers, codes), comes from the
@@ -226,6 +228,18 @@ DECLARE
    END redo;
 
    -- ---------------------------------------------------------------- undo --
+   -- A value of the OP tool's record of the undo (op/sql/run/tune.sql): read
+   -- by name, as its table is there only where that tool has run.
+   FUNCTION op_value(p_name IN VARCHAR2) RETURN VARCHAR2 IS
+      v VARCHAR2(200);
+   BEGIN
+      EXECUTE IMMEDIATE 'SELECT MAX(value) FROM anon_meta.anon_tune WHERE name = :n' INTO v USING p_name;
+      RETURN v;
+   EXCEPTION
+      WHEN OTHERS THEN
+         RETURN NULL;
+   END op_value;
+
    PROCEDURE undo_on IS
       v_ret   NUMBER;
       v_tbs   VARCHAR2(128);
@@ -233,6 +247,7 @@ DECLARE
       v_n     NUMBER;
       v_was   VARCHAR2(200);
       v_wasg  VARCHAR2(200);
+      v_otbs  VARCHAR2(200);
    BEGIN
       SELECT MAX(TO_NUMBER(value)) INTO v_ret FROM v$parameter WHERE name = 'undo_retention';
       SELECT MAX(value) INTO v_tbs FROM v$parameter WHERE name = 'undo_tablespace';
@@ -243,9 +258,20 @@ DECLARE
       SELECT MAX(retention) INTO v_guar FROM dba_tablespaces WHERE tablespace_name = v_tbs;
       SELECT COUNT(*) INTO v_n FROM anon_meta.epf_tune WHERE name = 'UNDO_RETENTION';
       IF v_n = 0 THEN
-         INSERT INTO anon_meta.epf_tune (name, value, run_id) VALUES ('UNDO_RETENTION', TO_CHAR(v_ret), v_run);
-         INSERT INTO anon_meta.epf_tune (name, value, run_id) VALUES ('UNDO_TABLESPACE', v_tbs, v_run);
-         INSERT INTO anon_meta.epf_tune (name, value, run_id) VALUES ('UNDO_GUARANTEE', v_guar, v_run);
+         v_was := op_value('UNDO_RETENTION');
+         IF v_was IS NOT NULL THEN
+            -- A run of the OP tool set the undo the same way and has not put
+            -- it back yet: its record holds the values of before, not 60 s.
+            v_otbs := op_value('UNDO_TABLESPACE');
+            v_wasg := op_value('UNDO_GUARANTEE');
+            INSERT INTO anon_meta.epf_tune (name, value, run_id) VALUES ('UNDO_RETENTION', v_was, v_run);
+            INSERT INTO anon_meta.epf_tune (name, value, run_id) VALUES ('UNDO_TABLESPACE', v_otbs, v_run);
+            INSERT INTO anon_meta.epf_tune (name, value, run_id) VALUES ('UNDO_GUARANTEE', v_wasg, v_run);
+         ELSE
+            INSERT INTO anon_meta.epf_tune (name, value, run_id) VALUES ('UNDO_RETENTION', TO_CHAR(v_ret), v_run);
+            INSERT INTO anon_meta.epf_tune (name, value, run_id) VALUES ('UNDO_TABLESPACE', v_tbs, v_run);
+            INSERT INTO anon_meta.epf_tune (name, value, run_id) VALUES ('UNDO_GUARANTEE', v_guar, v_run);
+         END IF;
          COMMIT;
       END IF;
       SELECT MAX(CASE WHEN name = 'UNDO_RETENTION' THEN value END), MAX(CASE WHEN name = 'UNDO_GUARANTEE' THEN value END)
@@ -281,6 +307,23 @@ DECLARE
          AND EXISTS (SELECT 1 FROM v$session s WHERE s.module = 'EPF E-' || LPAD(r.run_id, 6, '0'));
       IF v_alive > 0 THEN
          put('ANON_TUNE|UNDO|KEPT|a run still works: it puts them back at its end');
+         RETURN;
+      END IF;
+      -- Nor while a run of the OP tool works on this database: it set the
+      -- undo the same way (op/sql/run/tune.sql) and puts it back at its end.
+      BEGIN
+         EXECUTE IMMEDIATE q'[
+            SELECT COUNT(*)
+              FROM anon_meta.anon_run r
+             WHERE r.status = 'RUNNING'
+               AND EXISTS (SELECT 1 FROM v$session s WHERE s.module = 'ANON R-' || LPAD(r.run_id, 6, '0'))]'
+            INTO v_alive;
+      EXCEPTION
+         WHEN OTHERS THEN
+            v_alive := 0;   -- the OP tool has not run here
+      END;
+      IF v_alive > 0 THEN
+         put('ANON_TUNE|UNDO|KEPT|a run of OP still works: it puts them back at its end');
          RETURN;
       END IF;
       EXECUTE IMMEDIATE 'ALTER SYSTEM SET undo_retention = ' || TO_NUMBER(v_ret) || ' SCOPE = MEMORY';

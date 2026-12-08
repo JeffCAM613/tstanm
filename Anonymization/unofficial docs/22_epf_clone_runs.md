@@ -23,11 +23,15 @@ For your own runs on the throwaway clones. No client or instance names here: kee
   TABLESPACE_INDEX=
   MASK_TRANSACTION_BANK_DETAILS=y
   EPF_CUSTOM_INVENTORY=
+  BATCH_SIZE=auto
+  BATCH_MIN_ROWS=100000
   ```
 
   Leave `SYS_PASSWORD` blank: it is asked for, masked. Leave the tablespaces blank: the tool
   uses those of OPPAYMENTS (where most of its tables are, and where most of its indexes are).
-  `EPF_CUSTOM_INVENTORY` is optional (a site inventory file in `config/`).
+  `EPF_CUSTOM_INVENTORY` is optional (a site inventory file in `config/`). Leave the two batch
+  keys as they are: a table of 100,000 rows or more is changed in batches, each committed,
+  sized to the undo and the redo of the clone.
 
 ## The run
 
@@ -38,9 +42,11 @@ From the folder of the tree:
    is not met would refuse the run: fix it first.
 2. `bash epf/run_epf_anonymization.sh`: checks again, shows what it will change, asks for YES.
    At the end, `echo $?` gives the exit code.
-3. Ctrl+C asks for a stop. The part under way finishes first, which can take a while on a
-   large table. The run then ends STOPPED (exit 5). The same command resumes from the first
-   part not done.
+3. Ctrl+C asks for a stop. The part under way finishes first - on a big table, the batch under
+   way does, about a minute at most. The run then ends STOPPED (exit 5): "N rows kept, a new
+   run finishes the part" when it stopped between two batches. The same command resumes from
+   the first part not done, after its last batch. Keep `MASK_TRANSACTION_BANK_DETAILS` as it
+   was for that run.
 4. If the terminal closes, the run goes on to its end and leaves its folder.
 5. When you have finished with the clone (optional): `bash epf/run_epf_anonymization.sh
    --cleanup`. It takes the tool out of OPPAYMENTS. ANON_META keeps the runs.
@@ -54,7 +60,7 @@ Exit codes:
 | 2 | FAIL: client data is still there, or a hash is stale |
 | 3 | REVIEW REQUIRED |
 | 4 | INCOMPLETE (bank details kept) |
-| 5 | stopped with Ctrl+C |
+| 5 | stopped with Ctrl+C (between two parts, or two batches of a big table) |
 
 ## What to send back
 

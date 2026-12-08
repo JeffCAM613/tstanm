@@ -311,7 +311,9 @@ function compute_figures(   i, s, counted, k, col, freeTables, changed, codeRows
     }
     for (i = 1; i <= ST_N; i++) {
         s = ST_PHASE[i]
-        counted = (ST_STATUS[i] == "OK" || ST_STATUS[i] == "DRYRUN")
+        # A big table stopped or failed between two batches keeps the rows
+        # its batches committed: counted too.
+        counted = (ST_STATUS[i] == "OK" || ST_STATUS[i] == "DRYRUN" || ST_STATUS[i] == "STOPPED" || ST_STATUS[i] == "ERROR")
         if (s == "MAPPING") { if (counted) RECORDED += ST_ROWS[i]; continue }
         if (s == "NULL_OUT") { FREE_MS += ST_MS[i]; if (counted) FREE_ROWS += ST_ROWS[i] }
         else if (s == "CODE") { IDS_MS += ST_MS[i]; if (counted) { IDS_ROWS += ST_ROWS[i]; IDS_X += ST_X[i] } }

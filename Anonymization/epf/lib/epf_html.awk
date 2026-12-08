@@ -102,19 +102,23 @@ function lcfirst(s) { return tolower(substr(s, 1, 1)) substr(s, 2) }
 # ----------------------------------------------------------------------------
 
 # A row of the work: the part, its tables, its rows (a dry run: the values
-# it would change), its time, and how it ended.
+# it would change), its time, and how it ended. A part that stopped or failed
+# between two batches keeps what they committed (its rows): a new run
+# finishes it.
 function part_row(k, dry, num,   s, rows, word, text) {
     s = P_STATUS[k]
     rows = fmt_count(P_ROWS[k])
     if (s == "DONE") word = st("ok", "done")
     else if (s == "SKIPPED") { word = st("skip", "done by " html(P_BY[k])); rows = "-" }
     else if (s == "BLOCK") word = st("bad", dry ? "would refuse" : "refused")
+    else if (P_KEPT[k] && !dry) word = st(s == "STOPPED" ? "warn" : "bad", (s == "STOPPED" ? "stopped" : "failed") ", its batches kept")
     else if (s == "ERROR" || s == "BEGUN") word = st("bad", dry ? "failed" : "failed, undone")
+    else if (s == "STOPPED") word = st("warn", "stopped")
     else { word = st("skip", "not run"); rows = "-" }
-    if (!dry && s != "DONE") rows = "-"
-    if ((s == "BLOCK" || s == "ERROR") && P_MSG[k] != "") word = word " <span class=\"muted\">" html(P_MSG[k]) "</span>"
+    if (!dry && s != "DONE" && !(P_KEPT[k] && s != "BEGUN")) rows = "-"
+    if ((s == "BLOCK" || s == "STOPPED" || s == "ERROR") && P_MSG[k] != "") word = word " <span class=\"muted\">" html(P_MSG[k]) "</span>"
     text = html(PART_NAME[k]) SUBSEP fmt_count(P_TABLES[k]) SUBSEP rows
-    if (!dry) text = text SUBSEP ((s == "DONE" || s == "BLOCK" || s == "ERROR") ? fmt_clock(P_MS[k] / 1000) : "-")
+    if (!dry) text = text SUBSEP ((s == "DONE" || s == "BLOCK" || s == "STOPPED" || s == "ERROR") ? fmt_clock(P_MS[k] / 1000) : "-")
     return table_row(text SUBSEP word, num)
 }
 
@@ -209,8 +213,12 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
         lead = "<strong>The run was not confirmed.</strong> Nothing was changed. Exit code 1."
     } else if (status == "FAILED") {
         class = "bad"; badge = "Failed"
-        if (worked) {
+        if (worked && PARTS_KEPT > 0) {
+            lead = "<strong>The run failed after " fmt_count(FIG_ROWS) " rows were changed.</strong> The parts before it are complete, and the part under way keeps what its batches committed. " html(triggers_words()) " A new run resumes from the first part not done, after the batches it kept. Exit code 1."
+        } else if (worked) {
             lead = "<strong>The run failed after " fmt_count(FIG_ROWS) " rows were changed.</strong> Each part is its own transaction: the part under way was undone, the parts before it are complete. " html(triggers_words()) " A new run resumes from the first part not done. Exit code 1."
+        } else if (!dry && PARTS_KEPT > 0) {
+            lead = "<strong>The run failed.</strong> The part under way keeps what its batches committed. " html(triggers_words()) " A new run resumes from the first part not done, after the batches it kept. Exit code 1."
         } else if (dry) {
             lead = "<strong>The dry run failed.</strong> Nothing was changed. Exit code 1."
         } else {
@@ -219,7 +227,7 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
     } else if (status == "STOPPED") {
         class = "warn"; badge = "Stopped"
         if (worked) {
-            lead = "<strong>Stopped on request, after " fmt_count(FIG_ROWS) " rows were changed.</strong> Every part done is complete. " html(triggers_words()) " A new run resumes from the first part not done. Exit code 5."
+            lead = "<strong>Stopped on request, after " fmt_count(FIG_ROWS) " rows were changed.</strong> Every part done is complete" (PARTS_KEPT > 0 ? ", and the part under way keeps what its batches committed" : "") ". " html(triggers_words()) " A new run resumes from the first part not done" (PARTS_KEPT > 0 ? ", after its last batch" : "") ". Exit code 5."
         } else {
             lead = "<strong>Stopped on request.</strong> Nothing was changed. Exit code 5."
         }
@@ -294,7 +302,7 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
         }
         inner = inner table_end()
         title = "What was done"
-        note = "Each part is one transaction: done whole, or undone. Tables: those of the inventory in this database that the part works on. A part an earlier run completed on this database is skipped."
+        note = "Each part is one transaction, done whole or undone; a big table is changed in batches, each committed, and a part that stopped or failed between two keeps them: a new run finishes it. Tables: those of the inventory in this database that the part works on. A part an earlier run completed on this database is skipped."
         if (dry) {
             title = "What a run would change"
             note = "Values: what the count of each part found; a run changes the same unless the data changes in between. Tables: those of the inventory in this database that the part works on."
@@ -393,6 +401,10 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
         tune = "made ready: the redo four groups of 1 GB at least (they stay), the undo kept 60 s while the run works (put back at its end)"
         if (m["tune"] == "n") tune = "left as they are (" OPTION "no-tune)"
         inner = inner table_row(cells2("Redo and undo", html(tune)), "")
+        if (m["batch_size"] != "") {
+            inner = inner table_row(cells2("Batches", html((m["batch_size"] == "auto" ? "sized as they go" : fmt_count(m["batch_size"]) " rows each") \
+                                                           ", for tables of " fmt_count(m["batch_min_rows"]) " rows or more (BATCH_SIZE, BATCH_MIN_ROWS)")), "")
+        }
     }
     inner = inner table_row(cells2("Site inventory", html(m["epf_custom_inventory"]) " (" html(m["inventory_site"]) " items)"), "")
     inner = inner table_end()
@@ -407,7 +419,7 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
             for (j = 1; j <= PART_N; j++) {
                 k = PARTS[j]
                 s = P_STATUS[k]
-                if (s != "DONE" && s != "BLOCK" && s != "ERROR") continue
+                if (s != "DONE" && s != "BLOCK" && s != "STOPPED" && s != "ERROR") continue
                 blabel[++nbars] = (skey[i] == "COUNT") ? "Counting: " lcfirst(PART_NAME[k]) : PART_NAME[k]
                 bsec[nbars] = P_MS[k] / 1000
             }
@@ -422,7 +434,7 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
         for (i = 1; i <= nbars; i++) if (bsec[i] > max) max = bsec[i]
         inner = ""
         for (i = 1; i <= nbars; i++) inner = inner bar(blabel[i], bsec[i], max)
-        note = "The time of each part is the time of its transaction. The wait for YES is not counted."
+        note = "The time of each part is the time of its work: its transaction, or its batches. The wait for YES is not counted."
         if (dry) note = "The time of each part is the time of its count."
         cards[++ncards] = card("Duration by step", inner "<div class=\"muted\">" html(note) "</div>")
     }
@@ -441,9 +453,9 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
     } else if (status == "CANCELLED") {
         todo[++ntodo] = "<code>" LAUNCHER "</code> asks again, after the same checks."
     } else if (status == "FAILED") {
-        todo[++ntodo] = "report.txt (below) has the full output. Once the cause is removed, the same command resumes from the first part not done."
+        todo[++ntodo] = "report.txt (below) has the full output. Once the cause is removed, the same command resumes from the first part not done" (PARTS_KEPT > 0 ? ", after the batches it kept." : ".")
     } else if (status == "STOPPED") {
-        todo[++ntodo] = "The same command resumes from the first part not done: <code>" LAUNCHER "</code>."
+        todo[++ntodo] = "The same command resumes from the first part not done" (PARTS_KEPT > 0 ? ", after its last batch" : "") ": <code>" LAUNCHER "</code>."
     } else if (dry) {
         todo[++ntodo] = "The run itself: <code>" LAUNCHER "</code>. It checks again, shows what it will change, then asks for YES."
     } else if (verdict == "PASS") {
