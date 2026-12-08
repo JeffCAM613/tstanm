@@ -561,6 +561,8 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
       -- committed log rows the function writes per payment. Another EPF version may hash
       -- otherwise: the copy is compared with the hash stored on payments chosen at random.
       -- None alike refuses the run; some alike is a note (the others were stale already).
+      -- One alike proves the formula. A copy can hold few fresh hashes (1 in 20 on clones), so
+      -- the sample is 1,000 payments, about a second: 20 found none on two copies of one database.
       IF v_one_run THEN
          set_progress('PLAN', 'comparing the payment hash with the stored one');
          DECLARE
@@ -574,7 +576,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
             v_match  PLS_INTEGER := 0;
          BEGIN
             EXECUTE IMMEDIATE 'SELECT payment_id, hashcode FROM ' || c_epf_owner || '.payment'
-               || ' WHERE hashcode IS NOT NULL ORDER BY DBMS_RANDOM.VALUE FETCH FIRST 20 ROWS ONLY'
+               || ' WHERE hashcode IS NOT NULL ORDER BY DBMS_RANDOM.VALUE FETCH FIRST 1000 ROWS ONLY'
                BULK COLLECT INTO v_ids, v_stored;
             FOR i IN 1 .. v_ids.COUNT LOOP
                -- By name at run time: the engine compiles where the application package does not.
@@ -595,7 +597,8 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
                       CASE WHEN v_match = v_seen THEN 'MET' ELSE 'NOT_MET' END,
                       CASE WHEN v_match = v_seen THEN 'ok' WHEN v_match = 0 THEN 'NOT MET' ELSE 'note' END,
                       CASE WHEN v_seen = 0 THEN 'no payment holds a hash to compare with'
-                           ELSE v_match || ' of ' || v_seen || ' payments chosen at random hold the hash the run computes' END,
+                           ELSE TO_CHAR(v_match, 'FM999,990') || ' of ' || TO_CHAR(v_seen, 'FM999,990')
+                                || ' payments chosen at random hold the hash the run computes' END,
                       CASE WHEN v_match = 0 AND v_seen > 0
                            THEN 'The run would write payment hashes this EPF version does not compute: the application would refuse the payments.'
                            WHEN v_match < v_seen

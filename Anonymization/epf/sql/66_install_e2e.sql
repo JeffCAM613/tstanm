@@ -17,7 +17,9 @@
 --     MAIL epf@example.invalid, PATH /tmp/epf_inert.
 --   Values already equal to the placeholder are not touched (a rerun changes nothing).
 -- RESET: every ADMIN_USER.PASSWORD becomes epf_utils.BCRYPT_ENCRYPT('EPF') (legacy phase H);
---   a user whose password already matches EPF is left alone.
+--   a user whose password already matches EPF is left alone. Where the application's bcrypt
+--   does not run (its Java class missing: ORA-29540), every password becomes a fixed bcrypt
+--   of EPF instead (c_epf_bcrypt): EPF still logs in. The run's checks say which (check 21).
 -- HASH: the data hash of every table of the inventory is recomputed with
 --   epf_utils.GetDataHashCode, last. A table of up to 100,000 rows is recomputed whole; a larger
 --   one (AUDIT_TRAIL on a large copy) is checked on 3,000 rows chosen at random and recomputed
@@ -44,6 +46,10 @@ CREATE OR REPLACE PACKAGE &epf_owner..epf_e2e AUTHID DEFINER AS
    -- REVIEW columns that hold a value (each one logged, phase REVIEW_CHECK): the run's
    -- checks call it before anything changes.
    FUNCTION check_review(p_run_id IN NUMBER) RETURN PLS_INTEGER;
+   -- How the passwords are reset on this database: APP|Y or APP|N when the application's
+   -- bcrypt runs (Y: it takes the fixed bcrypt of EPF too), FIXED|<error> when it does not
+   -- (the fixed bcrypt of EPF is written instead). The run's checks show it.
+   FUNCTION password_mode RETURN VARCHAR2;
 END epf_e2e;
 /
 
@@ -54,6 +60,9 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2e AS
    c_epf_owner   CONSTANT VARCHAR2(128) := UPPER('&epf_owner');
    c_big_table   CONSTANT PLS_INTEGER := 100000;
    c_sample_rows CONSTANT PLS_INTEGER := 3000;
+   -- bcrypt of EPF (cost 10): written where the application's bcrypt does not run. Made with
+   -- a bcrypt that gives the published test vectors (OpenBSD, jBCrypt).
+   c_epf_bcrypt  CONSTANT VARCHAR2(60) := '$2a$10$EPFAnonymization0Salte7qccK1TDjrr0JKe4//YXE7c19eXDg1q';
 
    c_props_cat CONSTANT VARCHAR2(4000) :=
       'CASE'
@@ -282,7 +291,24 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2e AS
       inert_directory(p_run_id, p_apply);
    END run_inert;
 
+   -- The application's bcrypt is a Java class: a copy can lack it (ORA-29540). Tried once,
+   -- on the fixed bcrypt of EPF.
+   FUNCTION password_mode RETURN VARCHAR2 IS
+      v_match NUMBER;
+   BEGIN
+      EXECUTE IMMEDIATE 'BEGIN :1 := CASE WHEN ' || c_epf_owner || '.epf_utils.bcrypt_matches(:2, :3) THEN 1 ELSE 0 END; END;'
+         USING OUT v_match, IN 'EPF', IN c_epf_bcrypt;
+      RETURN 'APP|' || CASE WHEN v_match = 1 THEN 'Y' ELSE 'N' END;
+   EXCEPTION
+      WHEN OTHERS THEN
+         IF fatal(SQLCODE) THEN
+            RAISE;
+         END IF;
+         RETURN 'FIXED|' || SUBSTR(REPLACE(REPLACE(SQLERRM, CHR(10), ' '), '|', '/'), 1, 300);
+   END password_mode;
+
    -- Every ADMIN_USER.PASSWORD becomes the bcrypt of EPF; a password that already matches stays.
+   -- Where the application's bcrypt does not run, the fixed bcrypt of EPF, compared as it is.
    PROCEDURE run_reset(p_run_id IN NUMBER, p_apply IN BOOLEAN) IS
       TYPE t_cur IS REF CURSOR;
       c        t_cur;
@@ -292,39 +318,54 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2e AS
       v_total  NUMBER := 0;
       v_rows   NUMBER := 0;
       v_hash   VARCHAR2(255);
+      v_mode   VARCHAR2(400);
+      v_fixed  BOOLEAN;
       v_start  PLS_INTEGER := DBMS_UTILITY.GET_TIME;
    BEGIN
       IF NOT table_present('ADMIN_USER', 'PASSWORD') THEN
          log_step(p_run_id, 'RESET_COUNT', 'admin_user.password', 'RESET', 'SKIPPED', 0, 'Table or column not present in ' || c_epf_owner || '.');
          RETURN;
       END IF;
+      v_mode := password_mode;
+      v_fixed := v_mode LIKE 'FIXED|%';
       OPEN c FOR 'SELECT t.ROWID, t.password FROM ' || c_epf_owner || '.admin_user t';
       LOOP
          FETCH c INTO v_rowid, v_pass;
          EXIT WHEN c%NOTFOUND;
          v_total := v_total + 1;
-         BEGIN
-            EXECUTE IMMEDIATE 'BEGIN :1 := CASE WHEN ' || c_epf_owner || '.epf_utils.bcrypt_matches(:2, :3) THEN 1 ELSE 0 END; END;'
-               USING OUT v_match, IN 'EPF', IN v_pass;
-         EXCEPTION
-            WHEN OTHERS THEN
-               IF fatal(SQLCODE) THEN
-                  RAISE;
-               END IF;
-               -- A password the function cannot read is reset like any other.
-               v_match := 0;
-         END;
+         IF v_fixed THEN
+            v_match := CASE WHEN v_pass = c_epf_bcrypt THEN 1 ELSE 0 END;
+         ELSE
+            BEGIN
+               EXECUTE IMMEDIATE 'BEGIN :1 := CASE WHEN ' || c_epf_owner || '.epf_utils.bcrypt_matches(:2, :3) THEN 1 ELSE 0 END; END;'
+                  USING OUT v_match, IN 'EPF', IN v_pass;
+            EXCEPTION
+               WHEN OTHERS THEN
+                  IF fatal(SQLCODE) THEN
+                     RAISE;
+                  END IF;
+                  -- A password the function cannot read is reset like any other.
+                  v_match := 0;
+            END;
+         END IF;
          IF v_match <> 1 THEN
             v_rows := v_rows + 1;
             IF p_apply THEN
-               EXECUTE IMMEDIATE 'BEGIN :1 := ' || c_epf_owner || '.epf_utils.bcrypt_encrypt(:2); END;' USING OUT v_hash, IN 'EPF';
+               IF v_fixed THEN
+                  v_hash := c_epf_bcrypt;
+               ELSE
+                  EXECUTE IMMEDIATE 'BEGIN :1 := ' || c_epf_owner || '.epf_utils.bcrypt_encrypt(:2); END;' USING OUT v_hash, IN 'EPF';
+               END IF;
                EXECUTE IMMEDIATE 'UPDATE ' || c_epf_owner || '.admin_user SET password = :1 WHERE ROWID = :2' USING v_hash, v_rowid;
             END IF;
          END IF;
       END LOOP;
       CLOSE c;
       log_step(p_run_id, CASE WHEN p_apply THEN 'RESET_APPLY' ELSE 'RESET_COUNT' END, 'admin_user.password', 'RESET', 'OK', v_rows,
-               'users=' || v_total || ' ' || seconds_since(v_start));
+               'users=' || v_total
+               || CASE WHEN v_fixed THEN ' fixed bcrypt of EPF (the application''s bcrypt does not run here: '
+                                         || SUBSTR(v_mode, 7, 200) || ')' END
+               || ' ' || seconds_since(v_start));
    EXCEPTION
       WHEN OTHERS THEN
          IF c%ISOPEN THEN

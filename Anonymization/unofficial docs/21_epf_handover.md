@@ -517,13 +517,36 @@ Done in the fourth session: the user's three fresh-clone runs read, EPF's bulk i
 EPF's Windows launcher and its tests against Linux, and OP's Windows wrapper made to run again
 (section 3).
 
+Done in the fifth session (2026-12-08): the user renamed the tree `Anonymization_v4/` to
+`Anonymization/` and moved the v3 folders to `Old Scripts/`; the live docs, the tools, the test
+notes and the release zip (`Anonymization_<version>.zip`, top folder `Anonymization`) follow
+it, and the history notes keep the old name. The user's runs on six clones of two source
+databases, read:
+
+- **OP**: PASS on all five copies it completed, each with the one WARN of the earlier runs (about
+  950 values in 8 code columns that are no recorded identifier). The copies of one source
+  database give the same verification.
+- **EPF**: PASS on two copies (3.7 h and 6 h of parts: the hash refresh of `audit_trail` and
+  `audit_archive` is most of it, about 750 rows a second). Refused, nothing changed, on two
+  copies of the database that passed on the third: check 19 found 0 of 20 payments holding
+  the hash the run computes, where the passing copy found 1 of 20. One alike proves the
+  formula, so 20 was too few: the check now takes 1,000 payments (about a second). Failed on
+  one copy in its last part (settings and hashes, undone), after 3 h 14 min: ORA-29540, class
+  BCryptPasswordEncoder does not exist. The copy lacks the application's Java class behind
+  `epf_utils.bcrypt_encrypt`. The reset now writes a fixed bcrypt of `EPF` there (check 21,
+  "Password function", says which it will do), and the verifier compares with the same hash.
+  Tested in the container: a run with the bcrypt working and one with `epf_nojava.sql ON`
+  (both PASS), the payment check with 3 % and 0 % of the hashes current (a note; refused).
+
 Left:
 
-1. **The user's runs on the three fresh clones go on**, from a new pull of main, in `tmux` on
-   the database host: on clone 3, OP again (it resumes); on clone 1, EPF again once its killed
-   session has rolled back and `recover.sql 1` has run; on clone 2, EPF. Then EPF's first
-   parts on client data can be read: the step title "(redo, undo, index)" and its index line,
-   and the time of the account-numbers part. They send back the exit code,
+1. **The user's runs on the clones go on**, from a new pull of main (the tree is now
+   `Anonymization/`), in `tmux` on the database host: EPF again on the two refused copies
+   (nothing was changed there), and the same command on the failed copy (it resumes at its last
+   part: check 21 should say "fixed"). The copy whose OP run stalled still needs OP. Where the
+   application's bcrypt runs, check 21 tries the fixed hash with it: "(it takes the fixed bcrypt
+   of EPF too)" there is the proof that the application takes it (the fixture's stand-in does
+   not, so the container shows "does not take"). They send back the exit code,
    `report.html`, `verify.txt`, `manifest.txt` (`report.txt` and `console.log` for exit code 1
    or 2) and how the screen looked on a real terminal (colours, the status line, dry run and
    `--cleanup`), which the container cannot show. Read the files, fix what they show, test the

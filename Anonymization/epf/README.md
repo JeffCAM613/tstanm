@@ -61,8 +61,18 @@ epf\run_epf_anonymization.bat /help
 - **Nine parts, in order:** account numbers, party and account codes, bank identifiers (BIC),
   references, key/value fields, free text, labels, codes in text and users, settings and hashes.
   Each part is one transaction. A new run resumes from the first part not done.
-- **Checks:** 20 checks run before any change. When a required check is not met, the run is
-  refused and nothing is changed.
+- **Checks:** 21 checks run before any change. When a required check is not met, the run is
+  refused and nothing is changed. Among them:
+  - *Payment hash as stored:* the run writes the payment hash with a copy of the formula of
+    `payment_utils.GetPaymentHash`. It compares that copy with the hash stored on 1,000
+    payments chosen at random. One payment alike proves the formula: the others held a hash
+    that was stale before the run (a note). None alike refuses the run: this EPF version may
+    hash otherwise.
+  - *Password function:* the passwords of ADMIN_USER become the bcrypt of `EPF`, made by the
+    application's `epf_utils.bcrypt_encrypt`. That function is a Java class, which a copy can
+    lack (ORA-29540: class BCryptPasswordEncoder does not exist). The run then writes a fixed
+    bcrypt of `EPF` instead (cost 10, made with a bcrypt that gives the published test
+    vectors), and EPF still logs in. The verification checks it the same way.
 - **While it works:** it disables the UPDATE triggers of OPPAYMENTS that are enabled, and enables
   the same triggers again at the end. It keeps the undo for 60 s and puts the setting back at
   the end. Where the redo is smaller, it makes it four groups of 1 GB (not in a pluggable
@@ -121,9 +131,11 @@ run reported PASS with client data still present.
 ## Tests
 
 `tests/regression/epf/` holds the tests in the Docker container: the fixture, the helpers
-(`epf_container.sh`, whose header lists them) and the verifier's negative test
-(`epf_corrupt.sql`). Two compare the Windows wrapper with the Linux one, from Git Bash on
-Windows:
+(`epf_container.sh`, whose header lists them), the verifier's negative test
+(`epf_corrupt.sql`), and `epf_nojava.sql ON|OFF`, which makes the fixture's bcrypt raise
+ORA-29540 as on a copy without the application's Java class (a run then writes the fixed bcrypt
+of `EPF`, and its verification passes). Two compare the Windows wrapper with the Linux one, from
+Git Bash on Windows:
 
 - `epf_windows.sh` runs both launchers on the same data and compares their screens and exit
   codes: a dry run and `--cleanup`, a run (PASS), a run whose index cannot be built (FAILED), a

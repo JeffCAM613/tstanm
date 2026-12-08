@@ -21,7 +21,7 @@
 # piped (stop on Windows: typed), the SYS password is the container's, read
 # in it, and never printed. Needs Git Bash and Docker Desktop on Windows, the
 # container of epf_container.sh with the OP fixture and one completed OP run,
-# and the .NET Framework 4 compiler (csc.exe). From the Anonymization_v4
+# and the .NET Framework 4 compiler (csc.exe). From the Anonymization
 # folder:
 #
 #   bash tests/regression/epf/epf_windows.sh [work folder] [scenario...]
@@ -32,7 +32,8 @@
 # ============================================================================
 set -u
 V4=$(cd "$(dirname "$0")/../../.." && pwd)
-WORK=${1:-${TMPDIR:-/tmp}/epf_windows}
+# A PATH entry cannot hold the colon of C:, so the folder is made /c/... first.
+WORK=$(cygpath -u "${1:-${TMPDIR:-/tmp}/epf_windows}")
 [ $# -gt 0 ] && shift
 SCENARIOS=${*:-dry run noindex kill stop}
 source "$V4/tests/regression/epf/epf_container.sh" "$WORK/ct" > /dev/null

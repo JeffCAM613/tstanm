@@ -46,7 +46,8 @@
 --   CODE_IN_TEXT    no quoted code of the text is an original OP replaced
 --   DESCRIPTION, SELF_CODE (USER)   the value is the login of the user
 --   INERT           the value is a placeholder
---   RESET           the password is EPF
+--   RESET           the password is EPF (where the application's bcrypt does
+--                   not run: the fixed bcrypt of EPF the run writes there)
 --   HASH            rows chosen at random have the hash the application computes
 --   REVIEW          the column holds no value
 --   KEEP            nothing to check
@@ -89,6 +90,9 @@ DECLARE
    c_skip     CONSTANT VARCHAR2(10) := 'SKIP';
 
    c_parts CONSTANT VARCHAR2(100) := 'A3 CODES BIC REFS KEYVALUE NULLOUT LABELS TEXT CONFIG';
+   -- The bcrypt of EPF the run writes where the application's bcrypt (a Java
+   -- class) does not run (66_install_e2e.sql).
+   c_epf_bcrypt CONSTANT VARCHAR2(60) := '$2a$10$EPFAnonymization0Salte7qccK1TDjrr0JKe4//YXE7c19eXDg1q';
    -- What the run writes in place of a value: the marker of a NOT NULL text
    -- column (63_install_e2d_nullout.sql) and the placeholders of INERT
    -- (66_install_e2e.sql).
@@ -1024,24 +1028,44 @@ DECLARE
       v_match NUMBER;
       v_total NUMBER := 0;
       v_bad   NUMBER := 0;
+      v_fixed VARCHAR2(300);
    BEGIN
+      -- The application's bcrypt can be missing from a copy (ORA-29540): the run then wrote
+      -- the fixed bcrypt of EPF, compared as it is.
+      BEGIN
+         EXECUTE IMMEDIATE 'BEGIN :1 := CASE WHEN oppayments.epf_utils.bcrypt_matches(:2, :3) THEN 1 ELSE 0 END; END;'
+            USING OUT v_match, IN 'EPF', IN c_epf_bcrypt;
+      EXCEPTION
+         WHEN OTHERS THEN
+            IF fatal(SQLCODE) THEN
+               RAISE;
+            END IF;
+            v_fixed := SUBSTR(REPLACE(SQLERRM, CHR(10), ' '), 1, 300);
+      END;
       OPEN c FOR 'SELECT t.' || g_items(i).col || ' FROM oppayments.' || g_items(i).tab || ' t'
               || ' WHERE t.' || g_items(i).col || ' IS NOT NULL AND (' || g_items(i).cond || ')';
       LOOP
          FETCH c INTO v_pass;
          EXIT WHEN c%NOTFOUND;
          v_total := v_total + 1;
-         EXECUTE IMMEDIATE 'BEGIN :1 := CASE WHEN oppayments.epf_utils.bcrypt_matches(:2, :3) THEN 1 ELSE 0 END; END;'
-            USING OUT v_match, IN 'EPF', IN v_pass;
+         IF v_fixed IS NOT NULL THEN
+            v_match := CASE WHEN v_pass = c_epf_bcrypt THEN 1 ELSE 0 END;
+         ELSE
+            EXECUTE IMMEDIATE 'BEGIN :1 := CASE WHEN oppayments.epf_utils.bcrypt_matches(:2, :3) THEN 1 ELSE 0 END; END;'
+               USING OUT v_match, IN 'EPF', IN v_pass;
+         END IF;
          IF v_match <> 1 THEN
             v_bad := v_bad + 1;
          END IF;
       END LOOP;
       CLOSE c;
       IF v_bad > 0 THEN
-         record('CONFIG', c_fail, g_items(i).name, v_bad, v_total, n(v_bad) || ' password(s) are not EPF');
+         record('CONFIG', c_fail, g_items(i).name, v_bad, v_total, n(v_bad) || ' password(s) are not EPF'
+                || CASE WHEN v_fixed IS NOT NULL THEN ' (the fixed bcrypt of EPF: the application''s bcrypt does not run here)' END);
       ELSE
-         record('CONFIG', c_pass, g_items(i).name, 0, v_total);
+         record('CONFIG', c_pass, g_items(i).name, 0, v_total,
+                CASE WHEN v_fixed IS NOT NULL THEN 'the fixed bcrypt of EPF: the application''s bcrypt does not run here ('
+                                                   || v_fixed || ')' END);
       END IF;
    EXCEPTION
       WHEN OTHERS THEN

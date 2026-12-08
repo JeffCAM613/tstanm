@@ -143,6 +143,29 @@ BEGIN
        CASE WHEN v_n > 0 THEN 'the database archives its redo: the run fills the archive destination'
             ELSE 'NOARCHIVELOG: the redo of the run is not archived' END);
 
+   -- The passwords are reset with the application's bcrypt, a Java class a copy can lack:
+   -- the run then writes a fixed bcrypt of EPF. (No part installed: check 4 refuses.)
+   BEGIN
+      EXECUTE IMMEDIATE 'BEGIN :1 := oppayments.epf_e2e.password_mode; END;' USING OUT v_list;
+   EXCEPTION
+      WHEN OTHERS THEN
+         IF SQLCODE IN (-28, -1012, -1013, -1089, -3113, -3114, -3135) THEN
+            RAISE;
+         END IF;
+         v_list := NULL;
+   END;
+   IF v_list IS NOT NULL THEN
+      chk(21, 'PASSWORD_FUNCTION', 'Password function', 'INFO',
+          CASE WHEN v_list LIKE 'APP|%' THEN 'MET' ELSE 'NOT_MET' END,
+          CASE WHEN v_list LIKE 'APP|%' THEN 'bcrypt' ELSE 'fixed' END,
+          CASE WHEN v_list = 'APP|Y' THEN 'epf_utils.bcrypt_encrypt runs here: every password becomes its bcrypt of EPF'
+                                          || ' (it takes the fixed bcrypt of EPF too)'
+               WHEN v_list LIKE 'APP|%' THEN 'epf_utils.bcrypt_encrypt runs here: every password becomes its bcrypt of EPF'
+                                          || ' (it does not take the fixed bcrypt of EPF)'
+               ELSE 'the application''s bcrypt does not run here (' || SUBSTR(v_list, 7, 300)
+                    || '): every password becomes a fixed bcrypt of EPF, and EPF still logs in' END);
+   END IF;
+
    oppayments.epf_anon_engine.preflight;
    DBMS_OUTPUT.PUT_LINE('ANON_RESULT|OK');
 EXCEPTION
