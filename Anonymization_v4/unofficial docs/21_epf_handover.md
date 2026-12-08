@@ -530,10 +530,11 @@ Left:
    fix in the container, and add the gaps a clone shows to the inventory. Check the
    `tablespace_data`/`tablespace_index` lines of both manifests. A run with OP's Windows
    wrapper uses the code ported in the third session and the `Show-StatusText` fix of the
-   fourth: the suite checks its report and end screen against Linux, and a static check finds
-   every command it calls defined. Still to do: an OP dry run through the relay (its tree:
-   `op` and `config` with no ini; answers: database, SYS password, OP password `op`, 15
-   switches, 2 bank questions). OP has no test like `epf_windows.sh` yet.
+   fourth: the suite checks its report and end screen against Linux, a static check finds
+   every command it calls defined, and a dry run through the relay (its tree: `op` and
+   `config` with no ini; answers: database, SYS password, OP password `op`, 15 switches, 2
+   bank questions) asked them all in order, loaded the inventory and ended with exit 0. OP has
+   no test like `epf_windows.sh` yet.
 2. **A question to relay to the other workspace's AI, if useful:** which
    `transmission_bank_param` keys hold values on the clones. The fixture has DNValue (3 rows)
    and FX_OTHER_KEY (4 rows, all NULL); the inventory decides only DNValue.
