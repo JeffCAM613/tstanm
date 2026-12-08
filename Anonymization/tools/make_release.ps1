@@ -4,7 +4,7 @@
 ============================================================================
    powershell -ExecutionPolicy Bypass -File tools\make_release.ps1
 
- Writes ..\Anonymization_v4_<version>.zip beside the project folder. The
+ Writes ..\Anonymization_<version>.zip beside the project folder. The
  version is the engine's (c_version in op/sql/30_install_engine.sql) unless
  -Version gives another.
 
@@ -58,7 +58,7 @@ if (-not $Version) {
 }
 
 # ---------------------------------------------------------------- contents --
-# Paths are relative to Anonymization_v4\ and may name a file or a directory.
+# Paths are relative to Anonymization\ and may name a file or a directory.
 $include = @(
    'README.md',
 
@@ -124,7 +124,7 @@ $include = @(
 
 # ------------------------------------------------------------------ staging --
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("anonrel_" + [guid]::NewGuid().ToString('N'))
-$top   = Join-Path $stage 'Anonymization_v4'
+$top   = Join-Path $stage 'Anonymization'
 New-Item -ItemType Directory -Path $top -Force | Out-Null
 
 $missing = @()
@@ -162,7 +162,7 @@ if ($suspect) {
 }
 
 # ---------------------------------------------------------------- packaging --
-$zip = Join-Path (Resolve-Path $OutDir) ("Anonymization_v4_$Version.zip")
+$zip = Join-Path (Resolve-Path $OutDir) ("Anonymization_$Version.zip")
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem

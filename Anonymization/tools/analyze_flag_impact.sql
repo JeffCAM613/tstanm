@@ -3,7 +3,7 @@
 -- ============================================================================
 --   sqlplus op/<password>@<TNS> @tools/analyze_flag_impact.sql
 --
--- Run from the Anonymization_v4 folder - output paths are relative.
+-- Run from the Anonymization folder - output paths are relative.
 --
 -- ----------------------------------------------------------------------------
 -- WHAT IT ANSWERS

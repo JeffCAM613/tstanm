@@ -3,7 +3,7 @@
 -- ============================================================================
 --   sqlplus op/<password>@<TNS> @tools/scan_for_leaks.sql
 --
--- Run from the Anonymization_v4 folder. Read-only. Run AFTER anonymizing.
+-- Run from the Anonymization folder. Read-only. Run AFTER anonymizing.
 --
 -- ----------------------------------------------------------------------------
 -- THE QUESTION THIS ANSWERS

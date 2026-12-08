@@ -3,7 +3,7 @@
 -- ============================================================================
 --   sqlplus op/<password>@<TNS> @tools/generate_coverage_doc.sql
 --
--- Run from the Anonymization_v4 folder - the output path is relative.
+-- Run from the Anonymization folder - the output path is relative.
 --
 -- The coverage document is generated rather than written: a list kept by hand
 -- drifts away from the inventory that the engine, the dry run and the verifier

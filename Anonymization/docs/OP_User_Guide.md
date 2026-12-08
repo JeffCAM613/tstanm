@@ -60,7 +60,7 @@ tnsping YOUR_DATABASE
 ## 3. What is in the package
 
 ```
-Anonymization_v4\
+Anonymization\
 |- config\
 |  |- anonymization.template.ini    copy it to anonymization.ini
 |  |- inventory_op.csv              what is anonymized, shipped
@@ -87,14 +87,14 @@ checks, show the same screens and write the same `report.html`; the Linux option
 ## 4. Step 1 - Configure
 
 ```batch
-cd Anonymization_v4
+cd Anonymization
 copy config\anonymization.template.ini config\anonymization.ini
 ```
 
 On Linux:
 
 ```bash
-cd Anonymization_v4
+cd Anonymization
 cp config/anonymization.template.ini config/anonymization.ini
 ```
 
@@ -526,8 +526,8 @@ bash 4.2 or later, awk and the usual system commands: nothing to install beyond 
 ### Unpacking
 
 ```bash
-unzip Anonymization_v4_0.5.0.zip
-cd Anonymization_v4
+unzip Anonymization_0.5.0.zip
+cd Anonymization
 op/run_op_anonymization.sh --help
 ```
 

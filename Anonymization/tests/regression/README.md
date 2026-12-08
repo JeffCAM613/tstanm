@@ -25,7 +25,7 @@ Needs Docker Desktop and Git Bash on Windows (the inventory is built by
 docker run -d --name anonv4-xe -p 15210:1521 -e ORACLE_PASSWORD=<choose one> \
        --shm-size=1g gvenzl/oracle-xe:21-slim-faststart
 
-# every time, from Anonymization_v4/
+# every time, from Anonymization/
 export ANON_TEST_SYS_PASSWORD=<the same password>
 tests/regression/run_regression.sh            # every scenario, about 10 minutes
 tests/regression/run_regression.sh S1 S8      # only some

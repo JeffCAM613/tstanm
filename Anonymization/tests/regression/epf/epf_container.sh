@@ -16,7 +16,7 @@
 #                      tool); n: MASK_TRANSACTION_BANK_DETAILS=n (INCOMPLETE)
 #   ct_epf             only the epf folder again (keeps the ini)
 #   ct_sys "SQL"       SQL as SYSDBA in XEPDB1, one statement per line (or stdin)
-#   ct_script F ARGS   a script of the tree (path from Anonymization_v4)
+#   ct_script F ARGS   a script of the tree (path from Anonymization)
 #   ct_fixture         drops and rebuilds OPPAYMENTS from config/inventory_epf.csv
 #   ct_install         installs the EPF tables, engine and parts by hand (a
 #                      compile check; the wrapper installs them itself)

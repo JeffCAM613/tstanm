@@ -12,7 +12,7 @@
 #
 # Never run it on a client database: it drops and recreates OPPAYMENTS.
 #
-# Usage, from the Anonymization_v4 folder:
+# Usage, from the Anonymization folder:
 #   bash tests/regression/epf/epf_fixture.sh [--pdb XEPDB1] | sqlplus -S -L / as sysdba
 # ============================================================================
 set -eu
