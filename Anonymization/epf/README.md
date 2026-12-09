@@ -17,7 +17,7 @@ leave the same files. What it covers is listed in `config/inventory_epf.csv`.
 | `sql/10_*.sql` to `sql/66_*.sql` | The EPF tables of ANON_META, the engine and its nine parts. Every run installs them |
 | `sql/run/` | The wrapper's entry scripts (plan, start, status, recover, tune, cleanup, ...) |
 | `verify/verify_epf_coverage.sql` | The verifier: read-only and independent of the engine |
-| `sql/run_*`, `sql/verify_e2*`, other `sql/*.sql` | Scripts of the earlier version, kept for reference until the tests are done |
+| `sql/run_*`, `sql/verify_e2*`, other `sql/*.sql` | Scripts of the earlier version, kept in the repository for reference until the tests are done; not in the release zip |
 
 ## Configuration
 
@@ -153,7 +153,8 @@ run reported PASS with client data still present.
 
 ## Tests
 
-`tests/regression/epf/` holds the tests in the Docker container: the fixture, the helpers
+In the source repository (not in the release zip), `tests/regression/epf/` holds the tests in the
+Docker container: the fixture, the helpers
 (`epf_container.sh`, whose header lists them), the verifier's negative test
 (`epf_corrupt.sql`), and `epf_nojava.sql ON|OFF`, which makes the fixture's bcrypt raise
 ORA-29540 as on a copy without the application's Java class (a run then writes the fixed bcrypt

@@ -62,19 +62,22 @@ tnsping YOUR_DATABASE
 ```
 Anonymization\
 |- config\
-|  |- anonymization.template.ini    copy it to anonymization.ini
-|  |- inventory_op.csv              what is anonymized, shipped
-|  |- inventory_op_custom.csv       this site's additions and corrections
+|  |- anonymization.template.ini      copy it to anonymization.ini
+|  |- inventory_op.csv                what is anonymized, shipped
+|  |- inventory_op_custom.csv         this site's additions and corrections
+|  |- anonymization_epf.template.ini  EPF's: copy it to anonymization_epf.ini
+|  |- inventory_epf.csv               what EPF anonymizes, shipped
 |- op\
-|  |- run_op_anonymization.bat      >>> what you run on Windows <<<
-|  |- run_op_anonymization.sh       >>> what you run on Linux <<<
-|  |- lib\                          the run's screen and report (PowerShell; bash and awk)
-|  |- sql\                          the engine and the scripts the run sends
-|  |- verify\                       the verification
-|  |- logs\                         one folder per run
-|- docs\                            this guide and the technical guide
-|- tests\manual\                    optional helper scripts
-|- tools\                           optional analysis scripts
+|  |- run_op_anonymization.bat        >>> what you run on Windows <<<
+|  |- run_op_anonymization.sh         >>> what you run on Linux <<<
+|  |- lib\                            the run's screen and report (PowerShell; bash and awk)
+|  |- sql\                            the engine and the scripts the run sends
+|  |- verify\                         the verification
+|  |- logs\                           one folder per run
+|- epf\                               the EPF anonymization, run after OP (epf\README.md)
+|- docs\                              this guide and the technical guide
+|- tests\manual\                      optional helper scripts
+|- tools\                             optional analysis scripts
 ```
 
 You only ever launch `op\run_op_anonymization.bat` on Windows, or `op/run_op_anonymization.sh` on
@@ -106,7 +109,7 @@ file is fully commented.
 
 | Setting | Default | What it means |
 |---|---|---|
-| `ORACLE_SID` | - | The database: its alias in `tnsnames.ora`, or `host:port/service`. For a container database, its pluggable database that holds OP |
+| `ORACLE_SID` | - | The database: its alias in `tnsnames.ora`, or `host:port/service`. For a container database, its pluggable database that holds OP. `/sid` on the command line wins over it |
 | `TABLESPACE_DATA` / `TABLESPACE_INDEX` | OP's | Where `ANON_META` lives. Blank: where most of OP's tables and most of its indexes are, found by the tool |
 | `ANONYMIZE_<CATEGORY>` | `y` | Rename the codes of that category (`ENTITY`, `PORTFOLIO`, `COUNTERPARTY`, `UNCLASSIFIED_PARTY`, `BANK_ACCOUNT`) |
 | `ANONYMIZE_<CATEGORY>_DESCRIPTION` | `y` | Mask the labels of that category |
@@ -125,19 +128,23 @@ and the verification can then be no better than INCOMPLETE.
 
 **The two bank-detail choices** are asked at every run started without `/auto`, whatever the file
 says: the original bank details may be needed to troubleshoot bank statements, so each run decides
-again (Enter answers `y`). An `n` keeps that group as it is, and the verification then ends
+again (Enter answers `y`). `/bank y` or `/bank n` on the command line gives both at once, and
+neither is then asked. An `n` keeps that group as it is, and the verification then ends
 INCOMPLETE (exit code 4). The synthetic master details are derived from the account's CB_
 replacement: with `MASK_BANK_ACCOUNT_DETAILS=y` every account of `compte_banque` gets a CB_
 translation, even with the three `BANK_ACCOUNT` switches off. Its code is renamed only if
 `ANONYMIZE_BANK_ACCOUNT=y`.
 
-**Without questions.** `/auto` asks nothing. Both bank-detail choices must then be in the file,
-`y` or `n`: without them the run stops before it starts. Everything comes from the file, and the
-SYS password from the environment:
+**Without questions.** `/auto` asks nothing. The values come from the file and the command line,
+and the SYS password from the environment. Both bank-detail choices must be given, `y` or `n`: in
+the file, or both at once with `/bank y|n`. Without them the run stops before it starts.
+`/sid <database>` gives the database and wins over `ORACLE_SID`. With `/sid` and `/bank`, `/auto`
+needs no file at all:
 
 ```batch
 set ANON_SYS_PASSWORD=...
 op\run_op_anonymization.bat /auto /dryrun
+op\run_op_anonymization.bat /auto /force /sid OPDB /bank y
 ```
 
 On Linux:
@@ -145,6 +152,7 @@ On Linux:
 ```bash
 export ANON_SYS_PASSWORD=...
 op/run_op_anonymization.sh --auto --dryrun
+op/run_op_anonymization.sh --auto --force --sid OPDB --bank y
 ```
 
 ---
@@ -562,8 +570,9 @@ cd Anonymization
 op/run_op_anonymization.sh --help
 ```
 
-`unzip` keeps the script executable. After a tool that does not: `chmod +x
-op/run_op_anonymization.sh`, or start it as `sh op/run_op_anonymization.sh`.
+`unzip` keeps the launchers executable (`op/run_op_anonymization.sh`, and EPF's
+`epf/run_epf_anonymization.sh`). After a tool that does not: `chmod +x op/run_op_anonymization.sh
+epf/run_epf_anonymization.sh`, or start them as `sh op/run_op_anonymization.sh`.
 
 ### The Oracle client
 
@@ -600,7 +609,7 @@ names of tables and columns only.
 | | Windows | Linux |
 |---|---|---|
 | Command | `op\run_op_anonymization.bat` | `op/run_op_anonymization.sh` |
-| Options | `/dryrun`, `/auto`, `/force`, `/verbose`, `/no-open`, `/no-color`, `/inventory`, `/help` | the same with `--`: `--dryrun`... (`-dryrun` and `/dryrun` are accepted too) |
+| Options | `/dryrun`, `/auto`, `/force`, `/sid`, `/bank`, `/verbose`, `/no-open`, `/no-color`, `/inventory`, `/help` | the same with `--`: `--dryrun`... (`-dryrun` and `/dryrun` are accepted too) |
 | A password while it is typed | shown as `*` | not shown |
 | The terminal closed during a run | not safe: `recover.sql` (section 8) | the run goes on to its end |
 | Stopping from another terminal | `op\sql\run\stop.sql <run id>` as SYS | the same, or `kill -INT <pid>` |
@@ -616,6 +625,8 @@ op\run_op_anonymization.bat /dryrun           what a run would change; changes n
 op\run_op_anonymization.bat                   the run: checks, then asks for YES
 op\run_op_anonymization.bat /auto             asks nothing (still asks for YES)
 op\run_op_anonymization.bat /auto /force      asks nothing at all
+op\run_op_anonymization.bat /sid OPDB         the database, instead of ORACLE_SID
+op\run_op_anonymization.bat /bank y           both bank-detail choices, not asked
 op\run_op_anonymization.bat /verbose          every line of the engine on the screen
 op\run_op_anonymization.bat /no-open          report.html not opened at the end
 op\run_op_anonymization.bat /help             every option
@@ -628,6 +639,8 @@ op/run_op_anonymization.sh --dryrun           what a run would change; changes n
 op/run_op_anonymization.sh                    the run: checks, then asks for YES
 op/run_op_anonymization.sh --auto             asks nothing (still asks for YES)
 op/run_op_anonymization.sh --auto --force     asks nothing at all
+op/run_op_anonymization.sh --sid OPDB         the database, instead of ORACLE_SID
+op/run_op_anonymization.sh --bank y           both bank-detail choices, not asked
 op/run_op_anonymization.sh --verbose          every line of the engine on the screen
 op/run_op_anonymization.sh --no-open          report.html not opened at the end
 op/run_op_anonymization.sh --help             every option
@@ -637,6 +650,7 @@ op/run_op_anonymization.sh --help             every option
 |---|---|
 | Run folder | `op\logs\<date>_<time>_R-<run>\` (`op/logs/...` on Linux) |
 | The password without questions | `ANON_SYS_PASSWORD` (SYS is the only login) |
+| Without questions, without the file | `/auto /force /sid <database> /bank y` |
 | Verify again | `sqlplus sys@<database> as sysdba @op\verify\verify_op_coverage.sql` |
 | Stop a run from another session | `sqlplus sys@<database> as sysdba @op\sql\run\stop.sql <run id>` |
 | After a closed window | `sqlplus sys@<database> as sysdba @op\sql\run\recover.sql <run id>` |

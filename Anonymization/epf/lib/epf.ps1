@@ -1378,7 +1378,7 @@ function Connect-Database {
             $secret = Read-Password 'SYS password (again)'
             continue
         }
-        $hint = 'Check the database alias (ORACLE_SID in config\anonymization_epf.ini) and that the database is open.'
+        $hint = 'Check the database alias (/sid, or ORACLE_SID in config\anonymization_epf.ini) and that the database is open.'
         if ($refused) { $hint = 'Check the SYS password.' }
         Exit-Tool $script:ExitError ($hint + ' Nothing was changed.')
     }

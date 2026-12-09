@@ -1479,7 +1479,7 @@ connect_database() {   # INTERACTIVE
             PASSWORD=''
             continue
         fi
-        hint='Check the database alias (ORACLE_SID in config/anonymization_epf.ini) and that the database is open.'
+        hint='Check the database alias (--sid, or ORACLE_SID in config/anonymization_epf.ini) and that the database is open.'
         (( refused )) && hint='Check the SYS password.'
         exit_tool $EXIT_ERROR "$hint Nothing was changed."
     done

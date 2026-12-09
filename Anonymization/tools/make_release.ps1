@@ -5,14 +5,16 @@
    powershell -ExecutionPolicy Bypass -File tools\make_release.ps1
 
  Writes ..\Anonymization_<version>.zip beside the project folder. The
- version is the engine's (c_version in op/sql/30_install_engine.sql) unless
- -Version gives another.
+ version is OP's engine's (c_version in op/sql/30_install_engine.sql) unless
+ -Version gives another; EPF's (epf/sql/30_install_engine.sql) is printed
+ with it. The zip holds both tools: OP, and EPF, which runs after OP on the
+ same copy.
 
  One zip serves Windows and Linux. Each entry carries Unix permissions -
  rwxr-xr-x for a shell script, rw-r--r-- for the rest - and the archive says
  it was made on Unix, so that unzip on Linux applies them and
- op/run_op_anonymization.sh can be run as it comes out. Windows tools ignore
- both.
+ op/run_op_anonymization.sh and epf/run_epf_anonymization.sh can be run as
+ they come out. Windows tools ignore both.
 
  The contents are an EXPLICIT INCLUDE LIST, never a copy-with-exclusions.
  A release that ships a file nobody meant to ship is the failure worth
@@ -22,18 +24,25 @@
 
  Deliberately absent, and why:
 
-   config/anonymization.ini   the filled-in file - real database name,
-                              possibly real passwords. The template ships
-                              instead.
-   op/logs/                   run folders: database names, row counts,
-                              anything the database wrote to stderr
-   unofficial docs/           maintainers' working notes
-   epf/                       notes only; nothing to run
-   tests/manual/*.txt         terminal transcripts from a real database
-   tests/regression/          the regression suite: it needs a disposable
-                              database container
-   tools/build_docs.js        maintainer tool; its outputs are shipped
-   tools/make_release.ps1     this file
+   config/anonymization.ini       the filled-in files - real database name,
+   config/anonymization_epf.ini   possibly a real password. The templates
+                                  ship instead.
+   op/logs/, epf/logs/            run folders: database names, row counts,
+                                  anything the database wrote to stderr
+   epf/sql/run_*.sql and the      EPF's earlier version, kept in the
+   other epf/sql/*.sql outside    repository for reference until the tests
+   10 to 66; epf/reference op     are done: a run installs 10 to 66 and
+   wrapper script/                sends sql/run/, nothing else
+   epf/*.md other than README.md  maintainers' notes
+   docs/*.html, docs/*.docx       no longer kept up to date: the .md guides
+                                  are the guides
+   unofficial docs/               maintainers' working notes
+   tests/manual/*.txt             terminal transcripts from a real database
+   tests/manual/epf_diagnostics.sql  a one-off investigation of EPF
+   tests/regression/              the regression suite: it needs a
+                                  disposable database container
+   tools/build_docs.js            maintainer tool (the .html/.docx guides)
+   tools/make_release.ps1         this file
 ============================================================================
 #>
 
@@ -50,30 +59,33 @@ $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Resolve-Path (Join-Path $here '..')
 if (-not $OutDir)  { $OutDir  = (Resolve-Path (Join-Path $here '..\..')).Path }
-if (-not $Version) {
-   $engine = Get-Content -LiteralPath (Join-Path $root 'op\sql\30_install_engine.sql')
+# The version of an engine: c_version in <tool>/sql/30_install_engine.sql.
+function Get-EngineVersion {
+   param([string]$Tool)
+   $engine = Get-Content -LiteralPath (Join-Path $root ($Tool + '\sql\30_install_engine.sql'))
    $match = $engine | Select-String -Pattern "c_version\s+CONSTANT\s+VARCHAR2\(\d+\)\s*:=\s*'([^']+)'" | Select-Object -First 1
-   if ($null -eq $match) { throw 'The engine version (c_version) was not found in op/sql/30_install_engine.sql.' }
-   $Version = $match.Matches[0].Groups[1].Value
+   if ($null -eq $match) { throw ('The engine version (c_version) was not found in ' + $Tool + '/sql/30_install_engine.sql.') }
+   return $match.Matches[0].Groups[1].Value
 }
+$opVersion  = Get-EngineVersion 'op'
+$epfVersion = Get-EngineVersion 'epf'
+if (-not $Version) { $Version = $opVersion }
 
 # ---------------------------------------------------------------- contents --
 # Paths are relative to Anonymization\ and may name a file or a directory.
 $include = @(
    'README.md',
 
-   # the two guides, in all three formats
+   # the two guides of OP (EPF's is epf/README.md)
    'docs/OP_User_Guide.md',
-   'docs/OP_User_Guide.html',
-   'docs/OP_User_Guide.docx',
    'docs/OP_Technical_Guide.md',
-   'docs/OP_Technical_Guide.html',
-   'docs/OP_Technical_Guide.docx',
 
-   # settings and coverage - the template, never the filled-in file
+   # settings and coverage - the templates, never the filled-in files
    'config/anonymization.template.ini',
    'config/inventory_op.csv',
    'config/inventory_op_custom.csv',
+   'config/anonymization_epf.template.ini',
+   'config/inventory_epf.csv',
 
    # the run itself: the launchers, the wrapper - PowerShell on Windows, bash
    # and awk on Linux - and the SQL they send
@@ -92,19 +104,66 @@ $include = @(
    'op/sql/21_validate_inventory.sql',
    'op/sql/30_install_engine.sql',
    'op/sql/run/session.sql',
+   'op/sql/run/tablespaces.sql',
    'op/sql/run/engine.sql',
    'op/sql/run/inventory.sql',
    'op/sql/run/start.sql',
    'op/sql/run/plan.sql',
+   'op/sql/run/tune.sql',
    'op/sql/run/count.sql',
    'op/sql/run/record.sql',
    'op/sql/run/apply.sql',
    'op/sql/run/finish.sql',
    'op/sql/run/poll.sql',
    'op/sql/run/stop.sql',
+   'op/sql/run/status.sql',
    'op/sql/run/results.sql',
    'op/sql/run/recover.sql',
    'op/verify/verify_op_coverage.sql',
+
+   # EPF (OPPAYMENTS), run after OP on the same copy: its launchers, its
+   # wrapper, the scripts every run installs (10 to 66), the entry scripts it
+   # sends and its verifier - never the earlier version's scripts beside them
+   'epf/README.md',
+   'epf/run_epf_anonymization.bat',
+   'epf/run_epf_anonymization.sh',
+   'epf/lib/epf.ps1',
+   'epf/lib/epf_screen.ps1',
+   'epf/lib/epf_html.ps1',
+   'epf/lib/epf.sh',
+   'epf/lib/epf_screen.sh',
+   'epf/lib/epf_results.awk',
+   'epf/lib/epf_end.awk',
+   'epf/lib/epf_html.awk',
+   'epf/sql/10_create_metadata_schema.sql',
+   'epf/sql/20_load_a3_inventory.sql',
+   'epf/sql/30_install_engine.sql',
+   'epf/sql/40_install_a3_synthetic.sql',
+   'epf/sql/50_install_e2b_codes.sql',
+   'epf/sql/55_install_e2b_bic.sql',
+   'epf/sql/60_install_e2c_refs.sql',
+   'epf/sql/62_install_e2c_keyvalue.sql',
+   'epf/sql/63_install_e2d_nullout.sql',
+   'epf/sql/64_install_e2d_labels.sql',
+   'epf/sql/65_install_e2d_text.sql',
+   'epf/sql/66_install_e2e.sql',
+   'epf/sql/run/session.sql',
+   'epf/sql/run/tablespaces.sql',
+   'epf/sql/run/engine.sql',
+   'epf/sql/run/inventory.sql',
+   'epf/sql/run/start.sql',
+   'epf/sql/run/plan.sql',
+   'epf/sql/run/tune.sql',
+   'epf/sql/run/count.sql',
+   'epf/sql/run/apply.sql',
+   'epf/sql/run/finish.sql',
+   'epf/sql/run/poll.sql',
+   'epf/sql/run/stop.sql',
+   'epf/sql/run/status.sql',
+   'epf/sql/run/results.sql',
+   'epf/sql/run/recover.sql',
+   'epf/sql/run/cleanup.sql',
+   'epf/verify/verify_epf_coverage.sql',
 
    # optional analysis - see tools/README.md before sharing their output
    'tools/README.md',
@@ -142,18 +201,20 @@ if ($missing.Count) {
           ($missing -join "`n  "))
 }
 
-# op\logs is created by the first run, but shipping it empty makes the layout
-# obvious.
-New-Item -ItemType Directory -Path (Join-Path $top 'op\logs') -Force | Out-Null
-Set-Content -LiteralPath (Join-Path $top 'op\logs\.keep') -Encoding utf8 -Value @(
-   'Each run writes its folder here: report.html, report.txt, console.log and the rest.'
-)
+# op\logs and epf\logs are created by the first run, but shipping them empty
+# makes the layout obvious.
+foreach ($logs in @('op\logs', 'epf\logs')) {
+   New-Item -ItemType Directory -Path (Join-Path $top $logs) -Force | Out-Null
+   Set-Content -LiteralPath (Join-Path $top ($logs + '\.keep')) -Encoding utf8 -Value @(
+      'Each run writes its folder here: report.html, report.txt, console.log and the rest.'
+   )
+}
 
 # ------------------------------------------------------------------- verify --
 # Cheap belt-and-braces: nothing in the staged tree should look like the live
 # configuration or a captured run.
-$suspect = Get-ChildItem -LiteralPath $top -Recurse -File |
-           Where-Object { $_.Name -eq 'anonymization.ini' -or $_.Extension -in '.log', '.txt' } |
+$suspect = Get-ChildItem -LiteralPath $top -Recurse -File -Force |
+           Where-Object { $_.Name -in 'anonymization.ini', 'anonymization_epf.ini' -or $_.Extension -in '.log', '.txt' } |
            Where-Object { $_.Name -ne '.keep' }
 if ($suspect) {
    Remove-Item -LiteralPath $stage -Recurse -Force
@@ -213,5 +274,5 @@ Remove-Item -LiteralPath $stage -Recurse -Force
 $size = [math]::Round((Get-Item -LiteralPath $zip).Length / 1KB)
 Write-Output ""
 Write-Output ("  {0}" -f $zip)
-Write-Output ("  {0} files, {1} KB" -f ($include.Count + 1), $size)
+Write-Output ("  OP {0}, EPF {1}: {2} files, {3} KB" -f $opVersion, $epfVersion, $entries, $size)
 Write-Output ""

@@ -86,14 +86,19 @@ new run resumes from there.
 
 `op\run_op_anonymization.bat /help` (`op/run_op_anonymization.sh --help`) lists every option.
 
+**EPF.** After OP, on the same copy, `epf\run_epf_anonymization.bat` (`epf/run_epf_anonymization.sh`)
+anonymizes the OPPAYMENTS schema of EPF with the translations OP recorded. It works the same way,
+with its own settings file, `config/anonymization_epf.ini`: see [epf/README.md](epf/README.md).
+
 ---
 
 ## Documentation
 
 | Read this | For |
 |---|---|
-| **[docs/OP_User_Guide.md](docs/OP_User_Guide.md)** | **Start here if you are running it.** Prerequisites, configuration, dry run, execution, reading the report, troubleshooting. Also as `.html` and `.docx` in the same folder. |
-| **[docs/OP_Technical_Guide.md](docs/OP_Technical_Guide.md)** | **Start here if you are maintaining it.** Architecture, the inventory model, switches, identifier generation, run lifecycle, verification design, metadata schema, error codes. Also as `.html` and `.docx`. |
+| **[docs/OP_User_Guide.md](docs/OP_User_Guide.md)** | **Start here if you are running it.** Prerequisites, configuration, dry run, execution, reading the report, troubleshooting. |
+| **[docs/OP_Technical_Guide.md](docs/OP_Technical_Guide.md)** | **Start here if you are maintaining it.** Architecture, the inventory model, switches, identifier generation, run lifecycle, verification design, metadata schema, error codes. |
+| **[epf/README.md](epf/README.md)** | The EPF (OPPAYMENTS) anonymization, run after OP on the same copy: its files, settings, use, how a run works, exit codes. |
 
 ---
 

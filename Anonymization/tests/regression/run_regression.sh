@@ -829,6 +829,30 @@ if wanted S23; then
         "$(printf '%s\n' "CONNECT sys/\"$SYSPWD\"@${SVC%/*}/XE AS SYSDBA" '@op/sql/run/session.sql' 'EXIT' \
              | docker exec -i -w /tmp/v4 "$CT" sqlplus -L -S /nolog | grep -c '^ANON_OWNER|0$')" "1"
 
+  # The command line instead of the file: --sid the database, --bank both
+  # bank-detail choices. With both, --auto needs no configuration file; at a
+  # terminal, neither is asked; both win over the file.
+  fresh
+  docker exec "$CT" bash -c 'mv /tmp/v4/config/anonymization.ini /tmp/v4/config/anonymization.ini.s23'
+  lx nofile --dryrun --auto
+  check "--auto with no configuration file and no --sid: one line, exit code 1" \
+        "$RC/$(grep -c 'ORACLE_SID is not set: .*; or --sid)' "$WORK/lx_nofile.out")" "1/1"
+  lx nobank --dryrun --auto --sid "$SVC"
+  check "  ... with --sid and no bank choice: one line, exit code 1" \
+        "$RC/$(grep -c 'requires an explicit MASK_BANK_ACCOUNT_DETAILS=y or n in config/anonymization.ini, or --bank y|n' "$WORK/lx_nobank.out")" "1/1"
+  lx cli --dryrun --auto --sid "$SVC" --bank n
+  check "  ... with --sid and --bank n: the dry run, exit code 0, both choices n" \
+        "$RC/$(grep -c 'none (config/anonymization.ini): the values come from the command line and the environment' "$WORK/lx_cli.out")/$(lx_folder manifest.txt '^mask_(bank_account|transaction_bank)_details=n$')" "0/1/2"
+  docker exec "$CT" bash -c 'mv /tmp/v4/config/anonymization.ini.s23 /tmp/v4/config/anonymization.ini && echo ORACLE_SID=nosuchdb >> /tmp/v4/config/anonymization.ini'
+  docker exec "$CT" bash -c 'printf "\n%.0s" $(seq 20) > /tmp/lx_enter.txt'
+  LX_INPUT=/tmp/lx_enter.txt lx asked --dryrun --sid "$SVC" --bank y
+  check "--sid and --bank at a terminal: they win over the file, neither is asked" \
+        "$RC/$(grep -c -E 'Database \(its alias|Bank statement identifiers|Replace account-master|Clear counterparty IBAN' "$WORK/lx_asked.out")/$(lx_folder manifest.txt "^(connect=$SVC|mask_bank_account_details=y|mask_transaction_bank_details=y)\$")" "0/0/3"
+  docker exec "$CT" bash -c "sed -i '/^ORACLE_SID=nosuchdb\$/d' /tmp/v4/config/anonymization.ini"
+  lx badbank --dryrun --auto --bank maybe
+  check "--bank with neither y nor n: one line, exit code 1" \
+        "$RC/$(grep -c -- '--bank needs y (anonymize the bank details of the account master and of the transactions) or n' "$WORK/lx_badbank.out")" "1/1"
+
   # Ctrl+C - SIGINT to the process group, as a terminal sends it - while a
   # free-text statement on 600,000 rows works: the run stops after it.
   fresh

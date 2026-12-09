@@ -10,7 +10,8 @@
 #           a second one watches it, verifies a run, and leaves a folder with
 #           the run's report (report.html), its output and its figures.
 # Usage   : run_op_anonymization.bat [/dryrun] [/auto] [/force] [/verbose]
-#           [/no-open], or /inventory <file>, or /help
+#           [/no-open] [/no-color] [/sid <SID>] [/bank y|n],
+#           or /inventory <file>, or /help
 # Requires: Windows PowerShell 5.1; sqlplus.exe in PATH or in
 #           ORACLE_HOME\bin.
 # Exit    : 0 PASS (a dry run: completed), 1 failed or not started, 2 FAIL,
@@ -207,12 +208,20 @@ Usage
   run_op_anonymization.bat /dryrun
       What a run would change. Changes nothing.
   run_op_anonymization.bat /auto
-      Asks nothing: everything comes from the configuration file and the
-      environment. A run still asks for YES; add /force to skip it.
+      Asks nothing: everything comes from the configuration file, the
+      command line and the environment. A run still asks for YES; add
+      /force to skip it. Without the file, /sid and /bank are enough:
+        run_op_anonymization.bat /auto /force /sid OPDB /bank y
   run_op_anonymization.bat /inventory <file>
       Writes the inventory as SQL to <file> and stops. Touches no database.
 
 Options
+  /sid <SID>  the database: its alias in tnsnames.ora, or host:port/service
+              (ORACLE_SID of config\anonymization.ini)
+  /bank y|n   both bank-detail choices: y anonymizes the bank details of the
+              account master and of the transactions, n keeps both for
+              troubleshooting (MASK_BANK_ACCOUNT_DETAILS and
+              MASK_TRANSACTION_BANK_DETAILS); neither is then asked
   /verbose    every line of the engine on the screen, as it comes
   /no-open    report.html is not opened in the browser at the end
   /no-color   no colours on the screen
@@ -257,7 +266,7 @@ Exit codes
 function Read-Arguments {
     param([object[]]$List)
     $result = @{ DryRun = $false; Auto = $false; Force = $false; Verbose = $false; NoOpen = $false; Help = $false;
-                 NoColor = $false; Inventory = $null }
+                 NoColor = $false; Inventory = $null; Sid = ''; Bank = '' }
     $i = 0
     while ($i -lt $List.Count) {
         $arg = ([string]$List[$i]).Trim()
@@ -269,7 +278,22 @@ function Read-Arguments {
         elseif ($name -eq 'no-open' -or $name -eq 'noopen') { $result.NoOpen = $true }
         elseif ($name -eq 'no-color' -or $name -eq 'nocolor') { $result.NoColor = $true }
         elseif ($name -eq 'help' -or $name -eq 'h' -or $name -eq '?') { $result.Help = $true }
-        elseif ($name -eq 'inventory') {
+        elseif ($name -eq 'sid') {
+            $i++
+            if ($i -ge $List.Count -or ([string]$List[$i]).Trim() -eq '') {
+                Exit-Tool $script:ExitError ('/sid needs the database, for example: ' + $script:Launcher + ' /sid OPDB')
+            }
+            $result.Sid = ([string]$List[$i]).Trim()
+        } elseif ($name -eq 'bank') {
+            $i++
+            $value = $null
+            if ($i -lt $List.Count) { $value = ConvertTo-YesNo ([string]$List[$i]) }
+            if ($null -eq $value) {
+                Exit-Tool $script:ExitError ('/bank needs y (anonymize the bank details of the account master and of the transactions) or n (keep both), for example: ' +
+                                              $script:Launcher + ' /bank y')
+            }
+            $result.Bank = $value
+        } elseif ($name -eq 'inventory') {
             $i++
             if ($i -ge $List.Count -or ([string]$List[$i]).Trim() -eq '') {
                 Exit-Tool $script:ExitError ('/inventory needs the file to write, for example: ' + $script:Launcher +
@@ -1141,9 +1165,16 @@ function Get-Settings {
     # The run needs no OP password: the OP_PASSWORD of an older file or
     # environment is not used.
     $s.Remove('OP_PASSWORD')
+    # The command line wins over the file: /sid the database, /bank both
+    # bank-detail choices.
+    if ($Cli.Sid -ne '') { $s['ORACLE_SID'] = $Cli.Sid }
+    if ($Cli.Bank -ne '') {
+        $s['MASK_BANK_ACCOUNT_DETAILS'] = $Cli.Bank
+        $s['MASK_TRANSACTION_BANK_DETAILS'] = $Cli.Bank
+    }
 
     # Missing without questions: what cannot be defaulted stops the run.
-    $required = @(@('ORACLE_SID', 'the database (its alias in tnsnames.ora, or host:port/service)'),
+    $required = @(@('ORACLE_SID', 'the database (its alias in tnsnames.ora, or host:port/service; or /sid)'),
                   @('SYS_PASSWORD', 'the SYS password (or ANON_SYS_PASSWORD in the environment)'))
     if (-not $interactive) {
         foreach ($r in $required) {
@@ -1206,7 +1237,10 @@ function Get-Settings {
         }
     }
 
-    if ($interactive) {
+    # The two bank-detail choices: asked every time at a terminal, unless the
+    # command line says (/bank); without questions, the configuration file
+    # must say.
+    if ($interactive -and $Cli.Bank -eq '') {
         Write-Ask 'Bank statement identifiers'
         Write-Out '   WARNING: Original BBAN, RIB, IBAN and SWIFT tag 25 values may be needed to troubleshoot bank statements.' 'Yellow'
         Write-Out '   N keeps sensitive originals for that group. Y anonymizes them in this copy. Press Enter for Y.' 'Yellow'
@@ -1217,10 +1251,12 @@ function Get-Settings {
         @('MASK_BANK_ACCOUNT_DETAILS', 'Replace account-master BBAN/RIB and check digits and clear SWIFT tag 25?'),
         @('MASK_TRANSACTION_BANK_DETAILS', 'Clear counterparty IBAN/RIB in transactions, and account numbers in bank statements and payment files?'))) {
         $key = $pair[0]
-        if ($interactive) {
+        if ($Cli.Bank -ne '') {
+            # The command line says (/bank).
+        } elseif ($interactive) {
             $s[$key] = Read-YesNoAnswer $pair[1] 'y' 'Y/n'
         } else {
-            if (-not (Test-Given $s $key)) { Exit-Tool $script:ExitError ("/auto requires an explicit $key=y or n in config\anonymization.ini.") }
+            if (-not (Test-Given $s $key)) { Exit-Tool $script:ExitError ("/auto requires an explicit $key=y or n in config\anonymization.ini, or /bank y|n.") }
             $value = ConvertTo-YesNo ([string]$s[$key])
             if ($null -eq $value) { Exit-Tool $script:ExitError ("$key must be y or n.") }
             $s[$key] = $value
@@ -1289,7 +1325,7 @@ function Connect-Database {
             $secret = Read-Password 'SYS password (again)'
             continue
         }
-        $hint = 'Check the database alias (ORACLE_SID in config\anonymization.ini) and that the database is open.'
+        $hint = 'Check the database alias (/sid, or ORACLE_SID in config\anonymization.ini) and that the database is open.'
         if ($refused) { $hint = 'Check the SYS password.' }
         Exit-Tool $script:ExitError ($hint + ' Nothing was changed.')
     }
@@ -1376,8 +1412,11 @@ function Invoke-Main {
     $file = Read-ConfigFile $script:ConfigFile
     $configText = 'config\anonymization.ini'
     if ($null -eq $file) {
-        if ($cli.Auto) { Exit-Tool $script:ExitError ('/auto needs config\anonymization.ini, and there is none: ' + $script:ConfigFile) }
+        # Without the file, /auto takes what it needs from the command line
+        # (/sid, /bank) and the environment (ANON_SYS_PASSWORD): Get-Settings
+        # stops on what is missing.
         $configText = 'none (config\anonymization.ini): every value is asked for'
+        if ($cli.Auto) { $configText = 'none (config\anonymization.ini): the values come from the command line and the environment' }
     }
     if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('ANON_SYS_PASSWORD'))) {
         $configText = $configText + '; the SYS password from the environment'

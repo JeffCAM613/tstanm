@@ -12,7 +12,8 @@
 #           the run's report (report.html), its output and its figures. The
 #           same run as lib/anon.ps1 on Windows, with the same SQL.
 # Usage   : run_op_anonymization.sh [--dryrun] [--auto] [--force] [--verbose]
-#           [--no-open] [--no-color], or --inventory <file>, or --help
+#           [--no-open] [--no-color] [--sid <SID>] [--bank y|n],
+#           or --inventory <file>, or --help
 # Requires: bash 4.2 or later, awk, and sqlplus in PATH or in
 #           $ORACLE_HOME/bin.
 # Exit    : 0 PASS (a dry run: completed), 1 failed or not started, 2 FAIL,
@@ -259,12 +260,20 @@ Usage
   run_op_anonymization.sh --dryrun
       What a run would change. Changes nothing.
   run_op_anonymization.sh --auto
-      Asks nothing: everything comes from the configuration file and the
-      environment. A run still asks for YES; add --force to skip it.
+      Asks nothing: everything comes from the configuration file, the
+      command line and the environment. A run still asks for YES; add
+      --force to skip it. Without the file, --sid and --bank are enough:
+        run_op_anonymization.sh --auto --force --sid OPDB --bank y
   run_op_anonymization.sh --inventory <file>
       Writes the inventory as SQL to <file> and stops. Touches no database.
 
 Options
+  --sid <SID>  the database: its alias in tnsnames.ora, or host:port/service
+               (ORACLE_SID of config/anonymization.ini)
+  --bank y|n   both bank-detail choices: y anonymizes the bank details of the
+               account master and of the transactions, n keeps both for
+               troubleshooting (MASK_BANK_ACCOUNT_DETAILS and
+               MASK_TRANSACTION_BANK_DETAILS); neither is then asked
   --verbose    every line of the engine on the screen, as it comes
   --no-open    report.html is not opened in the browser at the end
   --no-color   no colours on the screen
@@ -313,7 +322,7 @@ EOF
 read_arguments() {
     local arg name
     CLI_DRYRUN=0; CLI_AUTO=0; CLI_FORCE=0; CLI_VERBOSE=0; CLI_NO_OPEN=0; CLI_HELP=0; CLI_NO_COLOR=0
-    CLI_INVENTORY=''; CLI_HAS_INVENTORY=0
+    CLI_INVENTORY=''; CLI_HAS_INVENTORY=0; CLI_SID=''; CLI_BANK=''
     while (( $# > 0 )); do
         trim arg "$1"
         name=${arg,,}
@@ -326,6 +335,17 @@ read_arguments() {
             no-open|noopen)   CLI_NO_OPEN=1 ;;
             no-color|nocolor) CLI_NO_COLOR=1 ;;
             help|h|'?')       CLI_HELP=1 ;;
+            sid)
+                shift
+                if (( $# == 0 )) || [[ $1 != *[![:space:]]* ]]; then
+                    exit_tool $EXIT_ERROR "--sid needs the database, for example: $LAUNCHER --sid OPDB"
+                fi
+                trim CLI_SID "$1" ;;
+            bank)
+                shift
+                (( $# > 0 )) && to_yes_no CLI_BANK "$1"
+                [ -n "$CLI_BANK" ] || exit_tool $EXIT_ERROR "--bank needs y (anonymize the bank details of the account master and of the transactions) or n (keep both), for example: $LAUNCHER --bank y"
+                ;;
             inventory)
                 shift
                 if (( $# == 0 )) || [[ $1 != *[![:space:]]* ]]; then
@@ -1318,10 +1338,17 @@ get_settings() {
     # password: the OP_PASSWORD of an older file or environment is not used.
     unset ANON_SYS_PASSWORD ANON_OP_PASSWORD
     unset 'SET[OP_PASSWORD]'
+    # The command line wins over the file: --sid the database, --bank both
+    # bank-detail choices.
+    [ -n "$CLI_SID" ] && SET[ORACLE_SID]=$CLI_SID
+    if [ -n "$CLI_BANK" ]; then
+        SET[MASK_BANK_ACCOUNT_DETAILS]=$CLI_BANK
+        SET[MASK_TRANSACTION_BANK_DETAILS]=$CLI_BANK
+    fi
 
     # Missing without questions: what cannot be defaulted stops the run.
     if (( ! interactive )); then
-        for r in 'ORACLE_SID|the database (its alias in tnsnames.ora, or host:port/service)' \
+        for r in 'ORACLE_SID|the database (its alias in tnsnames.ora, or host:port/service; or --sid)' \
                  'SYS_PASSWORD|the SYS password (or ANON_SYS_PASSWORD in the environment)'; do
             if ! test_given "${r%%|*}"; then
                 exit_tool $EXIT_ERROR "${r%%|*} is not set: ${r#*|}. --auto asks nothing: set it in config/anonymization.ini."
@@ -1388,7 +1415,10 @@ get_settings() {
         SET[$key]=$ANSWER
     done
 
-    if (( interactive )); then
+    # The two bank-detail choices: asked every time at a terminal, unless the
+    # command line says (--bank); without questions, the configuration file
+    # must say.
+    if (( interactive )) && [ -z "$CLI_BANK" ]; then
         write_ask 'Bank statement identifiers'
         write_out '   WARNING: Original BBAN, RIB, IBAN and SWIFT tag 25 values may be needed to troubleshoot bank statements.' Yellow
         write_out '   N keeps sensitive originals for that group. Y anonymizes them in this copy. Press Enter for Y.' Yellow
@@ -1396,7 +1426,9 @@ get_settings() {
         write_out '   Transactions: counterparty IBAN/RIB of payments and imports, and the account numbers of bank statements and payment files.' Yellow
     fi
     for key in MASK_BANK_ACCOUNT_DETAILS MASK_TRANSACTION_BANK_DETAILS; do
-        if (( interactive )); then
+        if [ -n "$CLI_BANK" ]; then
+            :
+        elif (( interactive )); then
             if [[ $key == MASK_BANK_ACCOUNT_DETAILS ]]; then
                 read_yes_no_answer 'Replace account-master BBAN/RIB and check digits and clear SWIFT tag 25?' y Y/n
             else
@@ -1404,7 +1436,7 @@ get_settings() {
             fi
             SET[$key]=$ANSWER
         else
-            test_given "$key" || exit_tool $EXIT_ERROR "--auto requires an explicit $key=y or n in config/anonymization.ini."
+            test_given "$key" || exit_tool $EXIT_ERROR "--auto requires an explicit $key=y or n in config/anonymization.ini, or --bank y|n."
             to_yes_no value "${SET[$key]}"
             [ -n "$value" ] || exit_tool $EXIT_ERROR "$key must be y or n."
             SET[$key]=$value
@@ -1478,7 +1510,7 @@ connect_database() {   # INTERACTIVE
             PASSWORD=''
             continue
         fi
-        hint='Check the database alias (ORACLE_SID in config/anonymization.ini) and that the database is open.'
+        hint='Check the database alias (--sid, or ORACLE_SID in config/anonymization.ini) and that the database is open.'
         (( refused )) && hint='Check the SYS password.'
         exit_tool $EXIT_ERROR "$hint Nothing was changed."
     done
@@ -1565,8 +1597,11 @@ invoke_main() {
 
     config_text='config/anonymization.ini'
     if ! read_config_file "$CONFIG_FILE"; then
-        (( CLI_AUTO )) && exit_tool $EXIT_ERROR "--auto needs config/anonymization.ini, and there is none: $CONFIG_FILE"
+        # Without the file, --auto takes what it needs from the command line
+        # (--sid, --bank) and the environment (ANON_SYS_PASSWORD):
+        # get_settings stops on what is missing.
         config_text='none (config/anonymization.ini): every value is asked for'
+        (( CLI_AUTO )) && config_text='none (config/anonymization.ini): the values come from the command line and the environment'
     fi
     [ -n "${ANON_SYS_PASSWORD:-}" ] && config_text+='; the SYS password from the environment'
     write_kv Configuration "$config_text"

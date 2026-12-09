@@ -1,0 +1,3 @@
+# Release zips built by Anonymization/tools/make_release.ps1, which writes
+# them beside the Anonymization folder - here.
+/Anonymization_*.zip
