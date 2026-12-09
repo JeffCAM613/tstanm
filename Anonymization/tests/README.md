@@ -27,6 +27,7 @@ be read and run by hand without wondering whether a run executes it too.
 | `manual/inspect_code_map.sql` | Sample the generated mapping; check category counts and look for anomalies. Read-only. |
 | `manual/typed_identity_diagnostics.sql` | Before a run, on raw data: is the copy raw, how many bank accounts and parties of each kind, how many texts are both, which structure screens hold identifiers, and what a `pere` points at. Counts only - safe to share. Read-only. |
 | `manual/check_locks.sql` | Who is holding the `anon_meta` tables. Run as SYS when a run stalls or fails at the inventory reload. Read-only. |
+| `manual/left_for_review.sql` | After a run that ended REVIEW REQUIRED: for each value left as it is (a party AND a bank-account code), what the data around it says - its group's other values, where a parent's text is a node, what its siblings hang under. Kinds and counts only - safe to share. Read-only. |
 
 ## Ground rules
 

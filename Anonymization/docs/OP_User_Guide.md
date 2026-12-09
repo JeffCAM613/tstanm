@@ -378,7 +378,7 @@ quarter as big. A smaller table is changed in one statement, as before.
 |---|---|---|
 | **PASS** | 0 | Every protection on, no original value found, nothing left for review |
 | **FAIL** | 2 | An original value is still where it should have been replaced. Do not hand over the copy |
-| **REVIEW REQUIRED** | 3 | Values were left as they are on purpose, because their role is not settled. Decide on them (`report.html`, "Left for review") |
+| **REVIEW REQUIRED** | 3 | Values were left as they are on purpose, because their role is not settled. Decide on them (`report.html`, "Left for review"; `tests/manual/left_for_review.sql` shows what the data around each one says) |
 | **INCOMPLETE** | 4 | Nothing exposed where protection was on, but a switch was off, or a bank-detail choice was `n` |
 
 Every run ends with its exit code in words, for example `Exit code 0: done, verified: PASS.`

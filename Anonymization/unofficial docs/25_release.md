@@ -96,9 +96,35 @@ means `--auto --force --sid <db> --bank y` with `ANON_SYS_PASSWORD`.
   those of the tree (plus the two `.keep`). The `.bat` launchers are CRLF, and the `.sh` and `.awk`
   files LF.
 
+## After the release test
+
+- **The user's final test** from a zip they built: OP and EPF both PASS on a client copy.
+- **An earlier OP run (0.5.1) on another copy** was reported as failed. It ended REVIEW REQUIRED
+  (exit code 3): the run completed, and its verification found 611 passed, 0 failed. Two values
+  were left as they are on purpose; each is a text that is a party AND a bank account:
+  - one `structure.pere` whose parent has no node in its child's tree;
+  - one `ventiler_critere.valeur_1` in a breakdown whose other `valeur_1` values do not settle
+    the kind.
+  This is the case S21 tests, and the result it expects.
+- **New helper `tests/manual/left_for_review.sql`** (shipped; the zip now has 93 files). After a
+  REVIEW REQUIRED run, it shows for each value what the data around it says:
+  - what the text is on each side (category, master row and/or node);
+  - for a MIXED column, its group's other values, in the column and in the group's other
+    columns;
+  - for a parent, the trees where its text is a node, and what the child's siblings on the same
+    screen hang under.
+  It reads only the columns the run logged as REVIEW, prints kinds and counts only (no
+  identifier, and a group key only when it is no identifier), and changes nothing. Tested on
+  S21's state: both cases shown, none of the fixture's codes printed. The user guide's REVIEW
+  REQUIRED row and `tests/README.md` point to it.
+
 ## Left before the release
 
-- The user's final interactive runs of OP and EPF, from a zip they build themselves.
+- The helper's output from the copy that ended REVIEW REQUIRED, to decide on its two values. A
+  breakdown can be settled today by a site row in `inventory_op_custom.csv` (`[only-if: code
+  in (...)]`, typed PARTY or BANK_ACCOUNT, with the shipped MIXED row repeated for the other
+  breakdowns), then a new run on the same copy. A parent with no node in its tree has no such
+  setting yet.
 - The user's clean-up after the tests: the old `epf/sql` scripts, `epf/reference op wrapper
   script/` and the unofficial docs. None of them are in the zip.
 
