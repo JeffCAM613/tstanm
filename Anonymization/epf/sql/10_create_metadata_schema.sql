@@ -249,6 +249,23 @@ BEGIN
          USING INDEX TABLESPACE ' || c_tbs_index || '
    ) TABLESPACE ' || c_tbs_data);
 
+   -- E2b (0.9.3): the party and account codes OP's map never had - a client or
+   -- an account deleted from OP whose payments are kept - each with the
+   -- replacement EPF gave it (U_0000001, CU_0000001). Kept from run to run: a
+   -- code keeps its replacement in every column, and a run that resumes finds
+   -- it. The key rejects a replacement given twice.
+   ensure_table('EPF_CODE_OWN', 'CREATE TABLE ' || c_meta_owner || '.epf_code_own (
+      domain VARCHAR2(20) NOT NULL,
+      src VARCHAR2(80) NOT NULL,
+      dst VARCHAR2(80) NOT NULL,
+      run_id NUMBER,
+      created_at DATE DEFAULT SYSDATE NOT NULL,
+      CONSTRAINT pk_epf_code_own PRIMARY KEY (domain, src)
+         USING INDEX TABLESPACE ' || c_tbs_index || ',
+      CONSTRAINT uq_epf_code_own UNIQUE (domain, dst)
+         USING INDEX TABLESPACE ' || c_tbs_index || '
+   ) TABLESPACE ' || c_tbs_data);
+
    -- E2c's two tables of the session, kept over the commits of its batches
    -- (0.9.1): emptied at every commit before, they would lose their rows at the
    -- first batch. One made before is made again.
@@ -481,6 +498,18 @@ BEGIN
             c_meta_owner || '.CODE_MAP is missing; run the OP anonymization before EPF.');
       END IF;
       EXECUTE IMMEDIATE 'GRANT SELECT ON ' || c_meta_owner || '.code_map TO ' || c_epf_owner;
+      -- E2b's own codes (0.9.3): a code is one OP never had when it is no
+      -- identity of OP either (an identity OP kept, its switches off, still
+      -- refuses the run).
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT ON ' || c_meta_owner || '.epf_code_own TO ' || c_epf_owner;
+      SELECT COUNT(*) INTO v_count
+        FROM dba_tables
+       WHERE owner = c_meta_owner AND table_name = 'IDENTITY_INVENTORY';
+      IF v_count = 0 THEN
+         RAISE_APPLICATION_ERROR(-20807,
+            c_meta_owner || '.IDENTITY_INVENTORY is missing; run the OP anonymization before EPF.');
+      END IF;
+      EXECUTE IMMEDIATE 'GRANT SELECT ON ' || c_meta_owner || '.identity_inventory TO ' || c_epf_owner;
 
       -- E2b records BIC parts first seen in EPF in OP's map, so a bank is one
       -- replacement in OP and in EPF.

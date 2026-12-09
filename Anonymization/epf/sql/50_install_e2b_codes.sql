@@ -5,8 +5,19 @@
 -- Every inventory CODE column of category PARTY or BANK_ACCOUNT is translated
 -- through the replacements OP applied (anon_meta.code_map, id_applied = 'Y'),
 -- typed by domain because a code can be both a party and an account. A column
--- marked [else: NULL_OUT] empties a value that is no code of its domain; in any
--- other column such a value blocks the run. Hashes are refreshed last.
+-- marked [else: NULL_OUT] empties a value that is no code of its domain. In the
+-- other columns (0.9.3) a value OP did not translate is, the first that holds:
+--   - a value with no letter or digit ('-', blanks): no code, kept as it is;
+--   - a code OP's map or OP's identities hold as it is (a code OP kept, one of
+--     the other domain, a bank identifier), or a value over 80 bytes: its
+--     column blocks the run;
+--   - one code OP translated in its domain but for case or spaces: that
+--     code's translation;
+--   - else a code OP's map never had (a client or an account deleted from OP
+--     whose payments are kept): a replacement of EPF's own, U_0000001 for a
+--     party and CU_0000001 for an account, the same in every column, kept in
+--     anon_meta.epf_code_own for every later run.
+-- Hashes are refreshed last.
 -- ============================================================================
 
 DEFINE meta_owner = &1
@@ -23,6 +34,10 @@ CREATE OR REPLACE PACKAGE &epf_owner..epf_e2b_codes AUTHID DEFINER AS
    -- Counts what E2b would change per column inside a DRYRUN; changes nothing.
    -- Raises if a value has no translation in a column without [else: NULL_OUT].
    PROCEDURE rehearse(p_run_id IN NUMBER);
+
+   -- The pre-flight's count (0.9.3), in a run of any mode: what rehearse counts,
+   -- rolled back. Returns the number of columns that would block the run.
+   FUNCTION check_codes(p_run_id IN NUMBER) RETURN PLS_INTEGER;
 
    -- Translates every E2b column, refreshes hashes, verifies, and commits.
    PROCEDURE apply_codes(p_run_id IN NUMBER);
@@ -44,8 +59,15 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_codes AS
       present   BOOLEAN);
    TYPE t_entries IS TABLE OF t_entry;
    TYPE t_names IS TABLE OF VARCHAR2(30);
+   TYPE t_ints IS TABLE OF PLS_INTEGER;
    g_entries t_entries;
    g_tables  t_names;
+
+   -- 0.9.3: EPF's own replacements, as long as OP's (E_0000001, CB_0000001) and
+   -- of no prefix OP gives, so that neither can ever be the other.
+   c_own_party   CONSTANT VARCHAR2(4) := 'U_';
+   c_own_account CONSTANT VARCHAR2(4) := 'CU_';
+   c_own_digits  CONSTANT PLS_INTEGER := 7;
 
    PROCEDURE add_entry(
       p_tab  IN VARCHAR2,
@@ -177,12 +199,14 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_codes AS
           || ' AND l.src = t.' || p_entry.col || ' AND l.dst = l.src))';
    END pending_sql;
 
-   -- Fills EPF_CODE_LOOKUP in the caller's transaction: original -> replacement,
-   -- then each replacement -> itself. The primary key rejects an original with
-   -- two replacements, or a replacement that is another original of its domain.
+   -- Fills EPF_CODE_LOOKUP in the caller's transaction: original -> replacement
+   -- (OP's, then EPF's own of the runs before), then each replacement -> itself.
+   -- The primary key rejects an original with two replacements, or a replacement
+   -- that is another original of its domain.
    PROCEDURE load_lookup(p_run_id IN NUMBER) IS
       v_start PLS_INTEGER := DBMS_UTILITY.GET_TIME;
       v_rows  NUMBER;
+      v_own   NUMBER;
    BEGIN
       EXECUTE IMMEDIATE 'DELETE FROM ' || c_meta_owner || '.epf_code_lookup';
       BEGIN
@@ -193,33 +217,223 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_codes AS
             || '  WHERE id_applied = ''Y'' AND category IN (''BANK_ACCOUNT'', ''ENTITY'','
             || '        ''PORTFOLIO'', ''COUNTERPARTY'', ''UNCLASSIFIED_PARTY'')';
          v_rows := SQL%ROWCOUNT;
+         -- 0.9.3: a code OP's map never had keeps the replacement a run before gave
+         -- it. One OP translated since takes OP's; its own replacement stays one.
          EXECUTE IMMEDIATE 'INSERT INTO ' || c_meta_owner || '.epf_code_lookup (domain, src, dst)'
-            || ' SELECT DISTINCT l.domain, l.dst, l.dst'
-            || '   FROM ' || c_meta_owner || '.epf_code_lookup l'
+            || ' SELECT o.domain, o.src, o.dst FROM ' || c_meta_owner || '.epf_code_own o'
+            || '  WHERE NOT EXISTS (SELECT 1 FROM ' || c_meta_owner || '.epf_code_lookup l'
+            || '                     WHERE l.domain = o.domain AND l.src = o.src)';
+         v_own := SQL%ROWCOUNT;
+         EXECUTE IMMEDIATE 'INSERT INTO ' || c_meta_owner || '.epf_code_lookup (domain, src, dst)'
+            || ' SELECT DISTINCT d.domain, d.dst, d.dst'
+            || '   FROM (SELECT domain, dst FROM ' || c_meta_owner || '.epf_code_lookup'
+            || '         UNION SELECT domain, dst FROM ' || c_meta_owner || '.epf_code_own) d'
             || '  WHERE NOT EXISTS (SELECT 1 FROM ' || c_meta_owner || '.epf_code_lookup x'
-            || '                     WHERE x.domain = l.domain AND x.src = l.dst AND x.dst = l.dst)';
+            || '                     WHERE x.domain = d.domain AND x.src = d.dst AND x.dst = d.dst)';
       EXCEPTION
          WHEN DUP_VAL_ON_INDEX THEN
             RAISE_APPLICATION_ERROR(-20961,
-               'OP code_map is ambiguous within a domain (an original with two replacements,'
-               || ' or a replacement that is another original); E2b cannot translate safely.');
+               'The code translations are ambiguous within a domain (an original with two replacements,'
+               || ' or a replacement that is another original, in OP code_map or anon_meta.epf_code_own);'
+               || ' E2b cannot translate safely.');
       END;
       IF v_rows = 0 THEN
          RAISE_APPLICATION_ERROR(-20962, 'OP code_map has no applied party or account translation.');
       END IF;
-      log_step(p_run_id, 'LOOKUP', 'EPF_CODE_LOOKUP', 'OK', v_rows, seconds_since(v_start));
+      log_step(p_run_id, 'LOOKUP', 'EPF_CODE_LOOKUP', 'OK', v_rows,
+               CASE WHEN v_own > 0 THEN 'own=' || v_own || ' ' END || seconds_since(v_start));
    END load_lookup;
 
+   FUNCTION codes(p_n IN NUMBER, p_label IN VARCHAR2) RETURN VARCHAR2 IS
+   BEGIN
+      RETURN TO_CHAR(p_n, 'FM999,999,990') || ' ' || p_label || ' code' || CASE WHEN p_n <> 1 THEN 's' END;
+   END codes;
+
+   -- 0.9.3: the values of the entries p_open that have no lookup row, from the
+   -- columns without [else], each distinct one once per domain. The first that
+   -- holds:
+   --   - a value with no letter or digit ('-', blanks): no code, kept as it is;
+   --   - one longer than the lookup holds (80 bytes), or a code OP's map or OP's
+   --     identities hold as it is: left, and its column blocks the run
+   --     (count_entries);
+   --   - one code OP translated in its domain but for case or spaces (a single
+   --     translation): that translation;
+   --   - else a code OP's map never had: a replacement of EPF's own, numbered by
+   --     the binary order of the codes after those given before, written to
+   --     epf_code_own in the caller's transaction (kept by the part's first
+   --     commit, rolled back with a dry run or a part that fails).
+   -- An [else: NULL_OUT] value is resolved only as a value of another column.
+   PROCEDURE resolve_unknown(p_run_id IN NUMBER, p_open IN t_ints) IS
+      v_dom    VARCHAR2(20);
+      v_prefix VARCHAR2(4);
+      v_label  VARCHAR2(10);
+      v_cats   VARCHAR2(200);
+      v_from   VARCHAR2(32767);
+      v_known  VARCHAR2(1000);
+      v_base   NUMBER;
+      v_blank  NUMBER;
+      v_case   NUMBER;
+      v_own    NUMBER;
+      e        t_entry;
+   BEGIN
+      FOR d IN 1 .. 2 LOOP
+         v_dom    := CASE d WHEN 1 THEN 'PARTY' ELSE 'BANK_ACCOUNT' END;
+         v_prefix := CASE d WHEN 1 THEN c_own_party ELSE c_own_account END;
+         v_label  := CASE d WHEN 1 THEN 'party' ELSE 'account' END;
+         v_cats   := CASE d WHEN 1 THEN '''ENTITY'', ''PORTFOLIO'', ''COUNTERPARTY'', ''UNCLASSIFIED_PARTY'''
+                                    ELSE '''BANK_ACCOUNT''' END;
+         -- The distinct values still with no lookup row (each statement reads it anew).
+         v_from := NULL;
+         FOR k IN 1 .. p_open.COUNT LOOP
+            e := g_entries(p_open(k));
+            IF e.dom = v_dom AND NOT e.else_null THEN
+               v_from := v_from || CASE WHEN v_from IS NOT NULL THEN ' UNION ' END
+                      || 'SELECT t.' || e.col || ' AS v FROM ' || c_epf_owner || '.' || e.tab || ' t'
+                      || ' WHERE t.' || e.col || ' IS NOT NULL AND (' || e.cond || ')'
+                      || ' AND LENGTHB(t.' || e.col || ') <= 80'
+                      || ' AND NOT EXISTS (SELECT 1 FROM ' || c_meta_owner || '.epf_code_lookup l'
+                      || ' WHERE l.domain = ' || DBMS_ASSERT.ENQUOTE_LITERAL(v_dom)
+                      || ' AND l.src = t.' || e.col || ')';
+            END IF;
+         END LOOP;
+         CONTINUE WHEN v_from IS NULL;
+         -- A value with no letter or digit is no code: it stays as it is (-> itself).
+         EXECUTE IMMEDIATE 'INSERT INTO ' || c_meta_owner || '.epf_code_lookup (domain, src, dst)'
+            || ' SELECT ' || DBMS_ASSERT.ENQUOTE_LITERAL(v_dom) || ', u.v, u.v FROM (' || v_from || ') u'
+            || '  WHERE NOT REGEXP_LIKE(u.v, ''[[:alnum:]]'')';
+         v_blank := SQL%ROWCOUNT;
+         -- A code OP's map or OP's identities hold as it is is neither of the two.
+         v_known := ' AND NOT EXISTS (SELECT 1 FROM ' || c_meta_owner || '.code_map m WHERE m.old_code = u.v)'
+                 || ' AND NOT EXISTS (SELECT 1 FROM ' || c_meta_owner || '.code_map m WHERE m.new_code = u.v)'
+                 || ' AND NOT EXISTS (SELECT 1 FROM ' || c_meta_owner || '.identity_inventory p'
+                 || '                  WHERE p.old_code = u.v)';
+
+         -- One code OP translated in this domain but for case or spaces: its translation.
+         EXECUTE IMMEDIATE 'INSERT INTO ' || c_meta_owner || '.epf_code_lookup (domain, src, dst)'
+            || ' SELECT ' || DBMS_ASSERT.ENQUOTE_LITERAL(v_dom) || ', u.v, MIN(m.new_code)'
+            || '   FROM (' || v_from || ') u'
+            || '   JOIN ' || c_meta_owner || '.code_map m'
+            || '     ON m.id_applied = ''Y'' AND m.category IN (' || v_cats || ')'
+            || '    AND UPPER(TRIM(m.old_code)) = UPPER(TRIM(u.v))'
+            || '  WHERE 1 = 1' || v_known
+            || '  GROUP BY u.v'
+            || ' HAVING COUNT(DISTINCT m.new_code) = 1';
+         v_case := SQL%ROWCOUNT;
+
+         -- Else a code OP's map never had: a replacement of EPF's own.
+         EXECUTE IMMEDIATE 'SELECT NVL(MAX(TO_NUMBER(SUBSTR(dst, ' || (LENGTH(v_prefix) + 1) || '))), 0)'
+            || '  FROM ' || c_meta_owner || '.epf_code_own'
+            || ' WHERE domain = :1 AND REGEXP_LIKE(dst, :2)'
+            INTO v_base USING v_dom, '^' || v_prefix || '[0-9]{' || c_own_digits || '}$';
+         EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM (' || v_from || ') u WHERE 1 = 1' || v_known
+            INTO v_own;
+         IF v_own > 0 THEN
+            IF v_base + v_own >= POWER(10, c_own_digits) THEN
+               RAISE_APPLICATION_ERROR(-20967, codes(v_own, v_label) || ' OP never had do not fit after the '
+                  || v_base || ' replacements EPF gave before, in ' || c_own_digits || ' digits.');
+            END IF;
+            BEGIN
+               EXECUTE IMMEDIATE 'INSERT INTO ' || c_meta_owner || '.epf_code_own (domain, src, dst, run_id)'
+                  || ' SELECT ' || DBMS_ASSERT.ENQUOTE_LITERAL(v_dom) || ', u.v, '
+                  || DBMS_ASSERT.ENQUOTE_LITERAL(v_prefix) || ' || LPAD(TO_CHAR(:1 + ROW_NUMBER() OVER'
+                  || ' (ORDER BY NLSSORT(u.v, ''NLS_SORT=BINARY''))), ' || c_own_digits || ', ''0''), :2'
+                  || '   FROM (' || v_from || ') u WHERE 1 = 1' || v_known
+                  USING v_base, p_run_id;
+               v_own := SQL%ROWCOUNT;
+               EXECUTE IMMEDIATE 'INSERT INTO ' || c_meta_owner || '.epf_code_lookup (domain, src, dst)'
+                  || ' SELECT o.domain, o.src, o.dst FROM ' || c_meta_owner || '.epf_code_own o'
+                  || '  WHERE o.domain = :1 AND NOT EXISTS (SELECT 1 FROM ' || c_meta_owner || '.epf_code_lookup l'
+                  || '                                       WHERE l.domain = o.domain AND l.src = o.src)'
+                  USING v_dom;
+               -- A replacement that is a code of its domain already is refused by the key.
+               EXECUTE IMMEDIATE 'INSERT INTO ' || c_meta_owner || '.epf_code_lookup (domain, src, dst)'
+                  || ' SELECT o.domain, o.dst, o.dst FROM ' || c_meta_owner || '.epf_code_own o'
+                  || '  WHERE o.domain = :1 AND NOT EXISTS (SELECT 1 FROM ' || c_meta_owner || '.epf_code_lookup x'
+                  || '                       WHERE x.domain = o.domain AND x.src = o.dst AND x.dst = o.dst)'
+                  USING v_dom;
+            EXCEPTION
+               WHEN DUP_VAL_ON_INDEX THEN
+                  RAISE_APPLICATION_ERROR(-20968, 'A replacement EPF gives a ' || v_label
+                     || ' code OP never had is a ' || v_label || ' code already; E2b cannot translate safely.');
+            END;
+         END IF;
+
+         IF v_blank > 0 THEN
+            log_step(p_run_id, 'CODES_BLANK', v_label || ' codes', 'OK', v_blank,
+                     v_blank || ' ' || v_label || ' value(s) with no letter or digit: no code, kept as they are.');
+         END IF;
+         IF v_case > 0 THEN
+            log_step(p_run_id, 'CODES_CASE', v_label || ' codes', 'WARN', v_case,
+                     codes(v_case, v_label) || CASE WHEN v_case = 1 THEN ' is' ELSE ' are' END
+                     || ' an OP code but for case or spaces: '
+                     || CASE WHEN v_case = 1 THEN 'it takes' ELSE 'each takes' END || ' that code''s translation.');
+         END IF;
+         IF v_own > 0 THEN
+            log_step(p_run_id, 'CODES_OWN', v_label || ' codes', 'WARN', v_own,
+                     codes(v_own, v_label) || ' OP never had (' || CASE d WHEN 1 THEN 'a client' ELSE 'an account' END
+                     || ' deleted from OP whose payments are kept, say) '
+                     || CASE WHEN v_own = 1 THEN 'gets' ELSE 'get' END || ' a replacement of EPF''s own, '
+                     || v_prefix || LPAD(TO_CHAR(v_base + 1), c_own_digits, '0')
+                     || CASE WHEN v_own > 1 THEN ' to ' || v_prefix || LPAD(TO_CHAR(v_base + v_own), c_own_digits, '0') END
+                     || ', the same in every column (anon_meta.epf_code_own).');
+         END IF;
+      END LOOP;
+   END resolve_unknown;
+
+   -- One entry's values: to translate, translated already, with no lookup row.
+   PROCEDURE count_one(p_entry IN t_entry, p_translate OUT NUMBER, p_done OUT NUMBER, p_unmapped OUT NUMBER) IS
+   BEGIN
+      EXECUTE IMMEDIATE
+         'SELECT COUNT(CASE WHEN l.src IS NOT NULL AND l.src <> l.dst THEN 1 END),'
+         || '    COUNT(CASE WHEN l.src = l.dst THEN 1 END),'
+         || '    COUNT(CASE WHEN l.src IS NULL THEN 1 END)'
+         || ' FROM ' || c_epf_owner || '.' || p_entry.tab || ' t'
+         || ' LEFT JOIN ' || c_meta_owner || '.epf_code_lookup l'
+         || '   ON l.domain = ' || DBMS_ASSERT.ENQUOTE_LITERAL(p_entry.dom)
+         || '  AND l.src = t.' || p_entry.col
+         || ' WHERE t.' || p_entry.col || ' IS NOT NULL AND (' || p_entry.cond || ')'
+         INTO p_translate, p_done, p_unmapped;
+   END count_one;
+
    -- Per entry: values to translate, already translated, emptied ([else]) or
-   -- untranslatable (blocking). Returns the number of blocking entries.
+   -- untranslatable (blocking). Values with no translation in a column without
+   -- [else] are resolved first (resolve_unknown) and the entries that held such
+   -- values counted again: an [else] value another column shares is translated
+   -- now, not emptied. Returns the number of blocking entries.
    FUNCTION count_entries(p_run_id IN NUMBER) RETURN PLS_INTEGER IS
-      v_translate NUMBER;
-      v_done      NUMBER;
-      v_unmapped  NUMBER;
+      TYPE t_nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+      v_translate t_nums;
+      v_done      t_nums;
+      v_unmapped  t_nums;
+      v_cs        t_nums;
+      v_open      t_ints := t_ints();
+      v_resolve   BOOLEAN := FALSE;
       v_blocked   PLS_INTEGER := 0;
       v_start     PLS_INTEGER;
       e           t_entry;
    BEGIN
+      FOR i IN 1 .. g_entries.COUNT LOOP
+         IF g_entries(i).present THEN
+            v_start := DBMS_UTILITY.GET_TIME;
+            count_one(g_entries(i), v_translate(i), v_done(i), v_unmapped(i));
+            v_cs(i) := DBMS_UTILITY.GET_TIME - v_start;
+            IF v_unmapped(i) > 0 THEN
+               v_open.EXTEND;
+               v_open(v_open.COUNT) := i;
+               v_resolve := v_resolve OR NOT g_entries(i).else_null;
+            END IF;
+         END IF;
+      END LOOP;
+
+      IF v_resolve THEN
+         resolve_unknown(p_run_id, v_open);
+         FOR k IN 1 .. v_open.COUNT LOOP
+            v_start := DBMS_UTILITY.GET_TIME;
+            count_one(g_entries(v_open(k)), v_translate(v_open(k)), v_done(v_open(k)), v_unmapped(v_open(k)));
+            v_cs(v_open(k)) := v_cs(v_open(k)) + DBMS_UTILITY.GET_TIME - v_start;
+         END LOOP;
+      END IF;
+
       FOR i IN 1 .. g_entries.COUNT LOOP
          e := g_entries(i);
          IF NOT e.present THEN
@@ -227,26 +441,15 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_codes AS
                      'Column not present in ' || c_epf_owner || '.');
             CONTINUE;
          END IF;
-         v_start := DBMS_UTILITY.GET_TIME;
-         EXECUTE IMMEDIATE
-            'SELECT COUNT(CASE WHEN l.src IS NOT NULL AND l.src <> l.dst THEN 1 END),'
-            || '    COUNT(CASE WHEN l.src = l.dst THEN 1 END),'
-            || '    COUNT(CASE WHEN l.src IS NULL THEN 1 END)'
-            || ' FROM ' || c_epf_owner || '.' || e.tab || ' t'
-            || ' LEFT JOIN ' || c_meta_owner || '.epf_code_lookup l'
-            || '   ON l.domain = ' || DBMS_ASSERT.ENQUOTE_LITERAL(e.dom)
-            || '  AND l.src = t.' || e.col
-            || ' WHERE t.' || e.col || ' IS NOT NULL AND (' || e.cond || ')'
-            INTO v_translate, v_done, v_unmapped;
-         IF v_unmapped > 0 AND NOT e.else_null THEN
+         IF v_unmapped(i) > 0 AND NOT e.else_null THEN
             v_blocked := v_blocked + 1;
          END IF;
          log_step(p_run_id, 'COUNT', LOWER(e.tab || '.' || e.col) || ' ' || e.dom,
-                  CASE WHEN v_unmapped > 0 AND NOT e.else_null THEN 'BLOCK' ELSE 'OK' END,
-                  v_translate,
-                  'translate=' || v_translate || ' done=' || v_done
+                  CASE WHEN v_unmapped(i) > 0 AND NOT e.else_null THEN 'BLOCK' ELSE 'OK' END,
+                  v_translate(i),
+                  'translate=' || v_translate(i) || ' done=' || v_done(i)
                   || CASE WHEN e.else_null THEN ' null_out=' ELSE ' untranslatable=' END
-                  || v_unmapped || ' ' || seconds_since(v_start));
+                  || v_unmapped(i) || ' elapsed_s=' || TO_CHAR(v_cs(i) / 100));
       END LOOP;
       RETURN v_blocked;
    END count_entries;
@@ -504,10 +707,28 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_codes AS
       IF v_blocked > 0 THEN
          log_step(p_run_id, 'REHEARSAL', 'E2B CODES', 'BLOCK', v_blocked, seconds_since(v_start));
          RAISE_APPLICATION_ERROR(-20965,
-            v_blocked || ' E2b column(s) hold values with no OP translation; see EPF_STEP_LOG phase COUNT.');
+            v_blocked || ' E2b column(s) hold codes it cannot translate (one OP knows but did not'
+            || ' translate there, or over 80 bytes); see EPF_STEP_LOG phase COUNT.');
       END IF;
       log_step(p_run_id, 'REHEARSAL', 'E2B CODES', 'OK', 0, seconds_since(v_start));
    END rehearse;
+
+   FUNCTION check_codes(p_run_id IN NUMBER) RETURN PLS_INTEGER IS
+      v_blocked PLS_INTEGER;
+   BEGIN
+      load_entries;
+      SAVEPOINT e2b_check;
+      BEGIN
+         load_lookup(p_run_id);
+         v_blocked := count_entries(p_run_id);
+      EXCEPTION
+         WHEN OTHERS THEN
+            ROLLBACK TO SAVEPOINT e2b_check;
+            RAISE;
+      END;
+      ROLLBACK TO SAVEPOINT e2b_check;
+      RETURN v_blocked;
+   END check_codes;
 
    PROCEDURE apply_codes(p_run_id IN NUMBER) IS
       v_blocked PLS_INTEGER;
@@ -527,7 +748,8 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_codes AS
       v_blocked := count_entries(p_run_id);
       IF v_blocked > 0 THEN
          RAISE_APPLICATION_ERROR(-20965,
-            v_blocked || ' E2b column(s) hold values with no OP translation; no data was changed.');
+            v_blocked || ' E2b column(s) hold codes it cannot translate (one OP knows but did not'
+            || ' translate there, or over 80 bytes); no data was changed.');
       END IF;
 
       FOR i IN 1 .. g_tables.COUNT LOOP

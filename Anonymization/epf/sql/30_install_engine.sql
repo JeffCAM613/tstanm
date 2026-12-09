@@ -49,7 +49,7 @@ END;
 /
 
 CREATE OR REPLACE PACKAGE &epf_owner..epf_anon_engine AUTHID DEFINER AS
-   c_version CONSTANT VARCHAR2(20) := '0.9.2';
+   c_version CONSTANT VARCHAR2(20) := '0.9.3';
 
    FUNCTION tool_version RETURN VARCHAR2;
    FUNCTION current_run_id RETURN NUMBER;
@@ -647,6 +647,45 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
                         ELSE 'keys no inventory row names, with values: ' || SUBSTR(v_list, 1, 900) END,
                    CASE WHEN v_count > 0 THEN 'Nothing decides what their values become: the run cannot start.' END,
                    CASE WHEN v_count > 0 THEN 'Give each key its rule in config/inventory_epf.csv and in the key/value part (62).' END);
+      END IF;
+
+      -- Party and account codes (0.9.3): a code OP knows but did not translate in its column
+      -- (one OP kept, one of the other domain, a bank identifier), or a value over 80 bytes,
+      -- would stop the codes part after the account numbers changed - found here, before any
+      -- change, unless the part is done already. The count gives the codes OP's map never had
+      -- a replacement of EPF's own, rolled back here: the step log notes them (WARN).
+      IF v_one_run AND slice_done_in('CODES', g_mask) IS NULL THEN
+         set_progress('PLAN', 'looking for party and account codes with no translation');
+         BEGIN
+            EXECUTE IMMEDIATE 'BEGIN :n := ' || c_epf_owner || '.epf_e2b_codes.check_codes(:r); END;'
+               USING OUT v_count, IN g_run_id;
+            IF v_count > 0 THEN
+               EXECUTE IMMEDIATE
+                  'SELECT SUBSTR(LISTAGG(c || '' ('' || n || CASE WHEN n = ''1'' THEN '' row)'' ELSE '' rows)'' END, ''; '''
+               || '       ON OVERFLOW TRUNCATE) WITHIN GROUP (ORDER BY step_id), 1, 900)'
+               || '  FROM (SELECT step_id, REGEXP_SUBSTR(object_name, ''^[^ ]+'') c,'
+               || '               REGEXP_SUBSTR(message, ''untranslatable=([0-9]+)'', 1, 1, NULL, 1) n'
+               || '          FROM ' || c_meta_owner || '.epf_step_log'
+               || '         WHERE run_id = :1 AND phase = ''COUNT'' AND status = ''BLOCK'')'
+                  INTO v_list USING g_run_id;
+            END IF;
+            add_check(22, 'CODES_TRANSLATABLE', 'Party and account codes translatable', 'REQUIRED',
+                      CASE WHEN v_count = 0 THEN 'MET' ELSE 'NOT_MET' END,
+                      CASE WHEN v_count = 0 THEN 'ok' ELSE 'NOT MET' END,
+                      CASE WHEN v_count = 0 THEN 'every party and account code has a translation: OP''s, or one of EPF''s own for a code OP never had'
+                           ELSE v_count || ' column(s) hold codes the run cannot translate: ' || v_list END,
+                      CASE WHEN v_count > 0 THEN 'The codes part would stop on them: the run cannot start.' END,
+                      CASE WHEN v_count > 0 THEN 'Run tests/manual/epf_untranslated_codes.sql (read-only): it says what OP knows of each value.' END);
+         EXCEPTION
+            WHEN OTHERS THEN
+               IF SQLCODE IN (-20850, -28, -1012, -1013, -1089, -3113, -3114, -3135) THEN
+                  RAISE;
+               END IF;
+               add_check(22, 'CODES_TRANSLATABLE', 'Party and account codes translatable', 'REQUIRED',
+                         'NOT_MET', 'NOT MET', 'the codes could not be counted: ' || SUBSTR(SQLERRM, 1, 300),
+                         'The codes part would stop: the run cannot start.',
+                         'Read the error; the codes part (50_install_e2b_codes.sql) says what it refuses.');
+         END;
       END IF;
 
       -- The payment hash the parts write is GetPaymentHash's formula, copied without the two

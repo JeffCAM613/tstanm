@@ -42,7 +42,7 @@ BEGIN
               WHERE owner = 'ANON_META'
                 AND table_name IN ('EPF_RUN', 'EPF_STEP_LOG', 'EPF_CHECK', 'EPF_PROGRESS', 'EPF_ITEM',
                                    'EPF_TRIGGER_STATE', 'EPF_VERIFY_RESULT', 'EPF_SYNTHETIC_MAP',
-                                   'EPF_SYNTHETIC_STATE', 'EPF_CODE_LOOKUP', 'EPF_BATCH')) LOOP
+                                   'EPF_SYNTHETIC_STATE', 'EPF_CODE_LOOKUP', 'EPF_CODE_OWN', 'EPF_BATCH')) LOOP
       EXECUTE IMMEDIATE 'DELETE FROM anon_meta.' || t.table_name;
    END LOOP;
    COMMIT;

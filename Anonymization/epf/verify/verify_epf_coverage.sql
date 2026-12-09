@@ -36,8 +36,9 @@
 -- against what it promises, with the maps the run kept:
 --   SYNTHETIC       every value is an output of its A3 map (an IBAN as the pair
 --                   BBAN and check digits)
---   CODE, party or account   every value is a replacement OP applied (code_map)
---   CODE, BIC       every bank, location and branch is a replacement
+--   CODE, party or account   every value is a replacement OP applied (code_map),
+--                   or one EPF gave a code OP never had (epf_code_own)
+--   CODE, BIC      every bank, location and branch is a replacement
 --                   (component_map); a whole BIC is read by its [layout]
 --   TRANSLATE       every value is an output of the map of its domain
 --   NULL_OUT        the column is empty (or the marker of a NOT NULL column)
@@ -533,35 +534,53 @@ DECLARE
       v_orig  NUMBER;
       v_kept  NUMBER;
       v_other NUMBER;
+      v_own   NUMBER;
+      v_left  NUMBER;
    BEGIN
-      -- A value is fine when it is a replacement OP applied in its domain. Else it
-      -- is an original OP replaced (FAIL), an original OP kept because its switch
-      -- was off (kept here too), or a value OP never had (FAIL: the run refuses it).
+      -- A value is fine when it is a replacement OP applied in its domain, one EPF gave
+      -- a code OP's map never had (0.9.3, anon_meta.epf_code_own), or one with no letter
+      -- or digit (no code, kept). Else it is an original OP replaced (FAIL), an original
+      -- OP kept because its switch was off (kept here too), a code EPF replaced (FAIL),
+      -- or a value neither had (FAIL).
       EXECUTE IMMEDIATE
-         'SELECT NVL(SUM(d.n), 0), NVL(SUM(CASE WHEN r.v IS NULL THEN d.n END), 0),'
-      || '       NVL(SUM(CASE WHEN r.v IS NULL AND o.applied = ''Y'' THEN d.n END), 0),'
-      || '       NVL(SUM(CASE WHEN r.v IS NULL AND o.applied = ''N'' THEN d.n END), 0)'
+         'SELECT NVL(SUM(d.n), 0), NVL(SUM(CASE WHEN r.v IS NULL AND w.v IS NULL'
+      || '                                    AND REGEXP_LIKE(d.v, ''[[:alnum:]]'') THEN d.n END), 0),'
+      || '       NVL(SUM(CASE WHEN r.v IS NULL AND w.v IS NULL AND o.applied = ''Y'''
+      || '                     AND REGEXP_LIKE(d.v, ''[[:alnum:]]'') THEN d.n END), 0),'
+      || '       NVL(SUM(CASE WHEN r.v IS NULL AND w.v IS NULL AND o.applied = ''N'''
+      || '                     AND REGEXP_LIKE(d.v, ''[[:alnum:]]'') THEN d.n END), 0),'
+      || '       NVL(SUM(CASE WHEN r.v IS NULL AND w.v IS NOT NULL THEN d.n END), 0),'
+      || '       NVL(SUM(CASE WHEN r.v IS NULL AND w.v IS NULL AND o.v IS NULL AND s.v IS NOT NULL'
+      || '                     AND REGEXP_LIKE(d.v, ''[[:alnum:]]'') THEN d.n END), 0)'
       || '  FROM (SELECT ' || v_v || ' v, COUNT(*) n FROM oppayments.' || g_items(i).tab || ' t'
       || '         WHERE t.' || g_items(i).col || ' IS NOT NULL AND (' || g_items(i).cond || ')'
       || '         GROUP BY ' || v_v || ') d'
       || '  LEFT JOIN (SELECT DISTINCT new_code v FROM anon_meta.code_map'
       || '              WHERE id_applied = ''Y'' AND category IN (' || v_cats || ')) r ON r.v = d.v'
+      || '  LEFT JOIN (SELECT dst v FROM anon_meta.epf_code_own'
+      || '              WHERE domain = ''' || g_items(i).cat || ''') w ON w.v = d.v'
+      || '  LEFT JOIN (SELECT src v FROM anon_meta.epf_code_own'
+      || '              WHERE domain = ''' || g_items(i).cat || ''') s ON s.v = d.v'
       || '  LEFT JOIN (SELECT old_code v, MAX(NVL(id_applied, ''N'')) applied FROM anon_meta.code_map'
       || '              GROUP BY old_code) o ON o.v = d.v'
-         INTO v_total, v_bad, v_orig, v_kept;
-      v_other := v_bad - v_orig - v_kept;
+         INTO v_total, v_bad, v_orig, v_kept, v_own, v_left;
+      v_other := v_bad - v_orig - v_kept - v_left;
 
       IF v_bad - v_kept > 0 THEN
          record('CODES', c_fail, g_items(i).name, v_bad - v_kept, v_total,
                 CASE WHEN v_orig > 0 THEN n(v_orig) || ' original code(s) OP replaced are still here' END
-             || CASE WHEN v_orig > 0 AND v_other > 0 THEN '; ' END
+             || CASE WHEN v_orig > 0 AND v_left + v_other > 0 THEN '; ' END
+             || CASE WHEN v_left > 0 THEN n(v_left) || ' code(s) OP never had that EPF replaced are still here' END
+             || CASE WHEN v_left > 0 AND v_other > 0 THEN '; ' END
              || CASE WHEN v_other > 0 THEN n(v_other) || ' value(s) are no ' || LOWER(g_items(i).cat)
-                                           || ' replacement OP applied' END);
+                                           || ' replacement of OP or of EPF' END);
       ELSIF v_kept > 0 THEN
          record('CODES', c_disabled, g_items(i).name, v_kept, v_total,
                 'codes OP kept as they are (its switch was off): kept here too');
       ELSE
-         record('CODES', c_pass, g_items(i).name, 0, v_total);
+         record('CODES', c_pass, g_items(i).name, 0, v_total,
+                CASE WHEN v_own > 0 THEN n(v_own) || CASE WHEN v_own = 1 THEN ' row holds' ELSE ' rows hold' END
+                                         || ' a replacement EPF gave a code OP never had (anon_meta.epf_code_own)' END);
       END IF;
    END check_code;
 
@@ -1364,7 +1383,8 @@ BEGIN
    -- =========================================================================
    heading('PART 2 - PARTY AND ACCOUNT CODES   (CODE)');
    -- =========================================================================
-   say(' Every value is a replacement OP applied in its domain (code_map).');
+   say(' Every value is a replacement OP applied in its domain (code_map), or');
+   say(' one EPF gave a code OP never had (epf_code_own).');
    say;
    run_part('CODES');
 

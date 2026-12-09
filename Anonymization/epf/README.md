@@ -81,8 +81,24 @@ epf\run_epf_anonymization.bat /help
   keeps what its batches committed, and the next run goes on from the last one - no row is
   changed twice. A part that completes deletes its places. The live line shows the batch
   (`payment, batch 12 of ~40`).
-- **Checks:** 21 checks run before any change. When a required check is not met, the run is
+- **Checks:** 22 checks run before any change. When a required check is not met, the run is
   refused and nothing is changed. Among them:
+  - *Party and account codes translatable:* every party and bank-account code of OPPAYMENTS
+    takes the replacement OP gave it (`anon_meta.code_map`). A value OP did not translate is,
+    the first that holds:
+    - a value with no letter or digit (`-`, blanks). It is no code, and stays as it is.
+    - a code that OP's map or OP's identities hold as it is (one OP kept, one of the other
+      domain, a bank identifier), or a value over 80 bytes. The run is refused.
+    - one code OP translated, but for case or spaces (`abc ` for `ABC`). It takes that code's
+      translation.
+    - otherwise, a code OP never had, such as an account deleted from OP whose payments were
+      kept. It gets a replacement of EPF's own: `U_0000001` for a party, `CU_0000001` for an
+      account. That replacement is the same in every column, and `anon_meta.epf_code_own`
+      keeps it, so a run that resumes gives it again.
+
+    "Good to know" counts both kinds. A column marked `[else: NULL_OUT]` empties a value that
+    no other column holds. `tests/manual/epf_untranslated_codes.sql` (read-only, counts only)
+    says what OP knows of each value.
   - *Payment hash as stored:* the run writes the payment hash with a copy of the formula of
     `payment_utils.GetPaymentHash`. It compares that copy with the hash stored on 1,000
     payments chosen at random. One payment alike proves the formula: the others held a hash

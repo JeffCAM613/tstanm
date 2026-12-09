@@ -218,10 +218,70 @@ Tests:
   the tree (plus the two `.keep`): the same files as 0.5.3's tested zip.
 - **The helper:** every verdict line was checked on S21's state, with no client code printed.
 
+## Codes OP never had: EPF 0.9.3
+
+On that copy OP 0.5.4 passed, then EPF 0.9.2 stopped at its codes part (ORA-20965), after the
+account numbers had changed. `tests/manual/epf_untranslated_codes.sql` (new, read-only, counts
+only) showed what OP knew of the values left:
+
+- account codes in payments, bulk payments and file dispatching that OP never had (accounts
+  deleted from OP whose payments remain);
+- one party code that is an OP code in lower case.
+
+The user again preferred a general rule to a site row. EPF 0.9.3 has one (`resolve_unknown` in
+`epf/sql/50_install_e2b_codes.sql`):
+
+- **The rule.** A value of a party or account column that OP did not translate is, the first
+  that holds:
+  - a value with no letter or digit (`-`, blanks). It is no code, and stays as it is (the
+    verification accepts it too).
+  - a code that OP's map or OP's identities hold as it is (one OP kept, one of the other domain,
+    a bank identifier), or a value over 80 bytes (the lookup's width). Its column still refuses
+    the run.
+  - one code OP translated in its domain, but for case or spaces (`UPPER(TRIM())`, with a single
+    translation). It takes that translation.
+  - otherwise, a code OP's map never had. It gets a replacement of EPF's own: `U_0000001` for a
+    party, `CU_0000001` for an account. These are as long as OP's (`E_0000001`, `CB_0000001`),
+    and OP gives neither prefix, so neither can be the other. There is one per code, the same in
+    every column, numbered by the binary order of the codes after those given before.
+
+  A column marked `[else: NULL_OUT]` takes a translation only for a value another column holds;
+  its other values are emptied, as before.
+- **Kept.** `anon_meta.epf_code_own` keeps each replacement, so a run that resumes gives the code
+  the same one. It is new: the metadata script creates it and grants it to OPPAYMENTS, with
+  SELECT on `identity_inventory`. It is written in the part's transaction, so a dry run or a part
+  that fails leaves nothing in it.
+- **Before any change.** A new required check, *Party and account codes translatable*, makes 22
+  checks. It counts the codes in the plan of a dry run and of a run, unless the part is done
+  already. A code that would refuse the part now refuses the run before the account numbers
+  change. The check names the columns with their rows, and points to the helper.
+- **What it says.** "Good to know" lists the run's notes (WARN steps):
+  - "N party codes are an OP code but for case or spaces...";
+  - "N account codes OP never had ... get a replacement of EPF's own, CU_0000001 to ...".
+
+  The verification accepts EPF's replacements, fails on a code EPF replaced that is still there,
+  and notes on each column how many rows hold one.
+- **The helper** now names what 0.9.3 does with each kind, in the order the part decides.
+
+Tests (container, EPF fixture with codes added):
+- An OP account code in a party column: the dry run is refused at check 22, and nothing changes.
+- Without it, the dry run and the run end PASS:
+  - the account code, in five columns (one of them `[else]`), got one replacement everywhere;
+  - the code held only by the `[else]` column was emptied;
+  - the lower-case and trailing-space codes took OP's translation;
+  - the party code got `U_0000001` in both of its columns.
+- That copy's path: 0.9.2 changed the account numbers and stopped at ORA-20965. Then 0.9.3, on
+  the same copy, created `epf_code_own`, skipped the account numbers, passed check 22, and ended
+  PASS.
+- A code given `CU_0000007` by a run before kept it, and the new one got `CU_0000008`.
+- The verifier's negative test, on a clean fixture: 20 FAIL, 2 REVIEW, 1 WARN.
+  - Its `payment.hashcode` finding comes from a sample of 1,000 of the 3,000 payments, so two runs
+    in three miss it. That was so before 0.9.3; the test's header now says it.
+
 ## Left before the release
 
-- On that copy: OP 0.5.4 again (on the same copy: it keeps every translation), with no site row;
-  then EPF 0.9.2.
+- On that copy: EPF 0.9.3 on the same copy. It resumes at the codes part, as the container
+  test did.
 - The user's clean-up after the tests: the old `epf/sql` scripts, `epf/reference op wrapper
   script/` and the unofficial docs. None of them are in the zip.
 

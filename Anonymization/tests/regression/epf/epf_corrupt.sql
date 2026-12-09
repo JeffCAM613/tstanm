@@ -3,6 +3,9 @@
 -- epf_container.sh). Run it on the fixture after a completed EPF run, then
 -- @epf/verify/verify_epf_coverage.sql: every fault must be reported in the
 -- part named after "expect" (20 FAIL, 2 REVIEW, 1 WARN; exit code 2).
+-- One of the 20, payment.hashcode (the payment fault 2 changes), is found only
+-- when the verifier's sample of 1,000 payments of the fixture's 3,000 holds
+-- it: about two runs in three give 19.
 -- Never on a client database: it writes into OPPAYMENTS.
 -- ============================================================================
 -- Each line printed says what was damaged and what the verifier must report.

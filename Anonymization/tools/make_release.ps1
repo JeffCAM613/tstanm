@@ -179,7 +179,8 @@ $include = @(
    'tests/manual/check_locks.sql',
    'tests/manual/inspect_code_map.sql',
    'tests/manual/typed_identity_diagnostics.sql',
-   'tests/manual/left_for_review.sql'
+   'tests/manual/left_for_review.sql',
+   'tests/manual/epf_untranslated_codes.sql'
 )
 
 # ------------------------------------------------------------------ staging --
