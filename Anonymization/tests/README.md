@@ -28,6 +28,8 @@ be read and run by hand without wondering whether a run executes it too.
 | `manual/typed_identity_diagnostics.sql` | Before a run, on raw data: is the copy raw, how many bank accounts and parties of each kind, how many texts are both, which structure screens hold identifiers, and what a `pere` points at. Counts only - safe to share. Read-only. |
 | `manual/check_locks.sql` | Who is holding the `anon_meta` tables. Run as SYS when a run stalls or fails at the inventory reload. Read-only. |
 | `manual/left_for_review.sql` | After a run that ended REVIEW REQUIRED: for each value left as it is (a party AND a bank-account code), what the data around it says - its group's other values, where a parent's text is a node, what its siblings hang under. Kinds and counts only - safe to share. Read-only. |
+| `manual/epf_untranslated_codes.sql` | EPF, when the check "Party and account codes translatable" is not met: what OP knows of each party and account code with no translation. Counts only - safe to share. Read-only. |
+| `manual/epf_left_for_review.sql [run]` | EPF, after a run that ended REVIEW REQUIRED: for each check left for review, what its values are - a code OP replaced, a replacement, or their shape - by key. Counts only - safe to share. Read-only. Its queries and the lines that settle each check are in that run's report.html. |
 
 ## Ground rules
 

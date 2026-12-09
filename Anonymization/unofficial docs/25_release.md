@@ -278,10 +278,56 @@ Tests (container, EPF fixture with codes added):
   - Its `payment.hashcode` finding comes from a sample of 1,000 of the 3,000 payments, so two runs
     in three miss it. That was so before 0.9.3; the test's header now says it.
 
+## What was left for review, and the run again: EPF 0.9.4
+
+On that copy EPF 0.9.3 ended REVIEW REQUIRED, exit 3: one check, `secured_data.code [other
+nom_table]`, 540 values under one key that no inventory row names. The report said so, but not
+what the values were, nor how to settle them. EPF 0.9.4:
+
+- **The fix of each item.** For each item it leaves for review, the verification writes a row of
+  `anon_meta.epf_verify_fix` (new): a query that lists its values, and the lines of the site
+  inventory that settle it. The lines repeat the column's other rows as CUSTOM (a site row
+  replaces every shipped row of its column), then give the choices commented out, KEEP first.
+  `verify.txt` prints them, `results.txt` carries them (`ANON_R_VFIX`, `VFIXQ`, `VFIXR`), and
+  report.html has a card *To settle what was left for review*, with a Copy button on each. The
+  tool runs none of the queries: they show client data.
+- **Site rows applied.** The parts have their own lists of columns: a site row changed only what
+  the verification checks. Now the codes part adds the site `CODE` rows of `PARTY` and
+  `BANK_ACCOUNT` (with `[only-if]` and `[else: NULL_OUT]`), and the free-text part the site
+  `NULL_OUT` rows without `[only-if]`. A `KEEP` row needs no part. The other rules still change
+  only what the verification checks.
+- **A part done again.** `anon_meta.epf_part_rows` (new) records the inventory rows each part was
+  done with: a count and a sum of hashes, the source and the words of the notes left out. A new
+  run does the codes, the free text, and the settings and hashes again when their rows changed,
+  or when the run before was of an earlier version, which recorded none. It also does the
+  settings after any other part. Done again, they change only what is still to change. The other
+  parts are done once: a change of their rows is a warning, which applies to the next copy.
+- **The helper.** `tests/manual/epf_left_for_review.sql` (new, read-only, counts only) says what
+  the values of each check are: a code OP replaced, a replacement of OP or of EPF, or their shape.
+- **The guides.** `docs/EPF_User_Guide.md` (section 8: settling what was left for review, with
+  examples) and `docs/EPF_Technical_Guide.md`, both in the release zip.
+
+Tests (container, EPF fixture):
+- A value under a key no row names: REVIEW REQUIRED, exit 3. The fix is in `verify.txt`,
+  `results.txt` and report.html, and the end screen's Next points to it. The awk and PowerShell
+  writers give the same screen and page.
+- The KEEP lines from the report in the site file: the dry run has nothing to do, and the run
+  ends PASS, exit 0, with the data unchanged.
+- A CODE PARTY line for one key: the codes part is done again and changes its 2 rows, then the
+  settings and hashes; PASS.
+- A new column with no row: its fix; its NULL_OUT line empties its 3 rows; PASS.
+- A copy done by 0.9.3 (REVIEW REQUIRED), then 0.9.4 with the KEEP lines: the codes, the free
+  text and the settings are done again once and change nothing; PASS, data unchanged.
+- The verification on an ANON_META without `epf_verify_fix`: REVIEW REQUIRED, with a note.
+- Not run: `epf_windows.sh`. The Windows wrapper changed in its texts and in how it reads the
+  fixes, which the parity test covers.
+
 ## Left before the release
 
-- On that copy: EPF 0.9.3 on the same copy. It resumes at the codes part, as the container
-  test did.
+- On that copy: EPF 0.9.4. Its first run does the codes, the free text and the settings again
+  once (0.9.3 recorded no rows), then verifies, and its report gives the fix of
+  `secured_data.code`. The user decides on those values; a KEEP line for them, then a run again,
+  ends PASS.
 - The user's clean-up after the tests: the old `epf/sql` scripts, `epf/reference op wrapper
   script/` and the unofficial docs. None of them are in the zip.
 

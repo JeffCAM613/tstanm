@@ -10,9 +10,13 @@
 #   A column name of * means: every character column of the table that has no row of its own.
 #
 # EVERY CHARACTER AND LOB COLUMN IS CLASSIFIED. Columns of type NUMBER and DATE are kept
-# by type (ids, amounts, flags, dates) and have no row. A column nobody classified is a
-# finding that stops the run before anything changes. So is a KEY of a key/value table
-# that no row names, and a value of the OP side that has no translation.
+# by type (ids, amounts, flags, dates) and have no row. A column nobody classified keeps
+# its values, and the run ends REVIEW REQUIRED: its report.html gives the lines that decide
+# it. A KEY of a key/value table that no row names, or a code OP knows but did not
+# translate, stops the run before anything changes.
+#
+# THIS SITE'S ROWS go in config/inventory_epf_custom.csv (not shipped; same format): a row
+# there replaces every row of its table and column here. docs/EPF_User_Guide.md, section 8.
 #
 # RULE (OP rules, same meaning):
 #   CODE          Replace the identifier with the translation OP applied (anon_meta.code_map).
@@ -48,7 +52,8 @@
 #   RESET         Password reset (legacy phase H): epf_utils.BCRYPT_ENCRYPT('EPF').
 #   INERT         The copy must not reach anything real: the value is replaced by a placeholder
 #                 of its kind (SECRET, USER, URL, HOST, MAIL, PATH).
-#   REVIEW        Classified, but undecided: the run STOPS if the column or key holds a row.
+#   REVIEW        Classified, but undecided: the values stay, and the run ends REVIEW REQUIRED
+#                 when the column holds any (report.html gives the lines that decide it).
 #
 # COLUMN OPTIONS - [bracketed] words at the start of the notes field (OP's, plus new ones)
 #   [only-if: <col> in (<v>, ...)]   [only-if: <col> not in (...)]   like OP

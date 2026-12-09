@@ -76,9 +76,11 @@ if (-not $Version) { $Version = $opVersion }
 $include = @(
    'README.md',
 
-   # the two guides of OP (EPF's is epf/README.md)
+   # the guides of OP and of EPF (epf/README.md is EPF's short reference)
    'docs/OP_User_Guide.md',
    'docs/OP_Technical_Guide.md',
+   'docs/EPF_User_Guide.md',
+   'docs/EPF_Technical_Guide.md',
 
    # settings and coverage - the templates, never the filled-in files
    'config/anonymization.template.ini',
@@ -180,7 +182,8 @@ $include = @(
    'tests/manual/inspect_code_map.sql',
    'tests/manual/typed_identity_diagnostics.sql',
    'tests/manual/left_for_review.sql',
-   'tests/manual/epf_untranslated_codes.sql'
+   'tests/manual/epf_untranslated_codes.sql',
+   'tests/manual/epf_left_for_review.sql'
 )
 
 # ------------------------------------------------------------------ staging --

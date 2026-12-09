@@ -184,6 +184,8 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
     dry = (m["mode"] == "DRYRUN")
     status = m["status"]; verdict = m["verdict"]; exitCode = m["exit_code"]; run = m["run"]
     verifyCmd = m["verify_command"]
+    # The site inventory, in config/: where a rule of this site goes.
+    SITE_TEXT = "config/" (m["epf_custom_inventory"] != "" ? m["epf_custom_inventory"] : "inventory_epf_custom.csv")
     kind = dry ? "dry run" : "run"
     when = ""
     if (RUN_SET) {
@@ -372,6 +374,24 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
         cards[++ncards] = card("Columns with no rule", "<div>" html(text) "</div>" inner)
     }
 
+    # How to settle what the verification left for review (0.9.4): for each
+    # check, a query that lists its values and the lines of the site inventory.
+    if (!dry && VF_N > 0) {
+        inner = "<div>" html("Settling them is your call, once you have looked at the values: a KEEP row when they hold no client data, " \
+                "a CODE row when they are party or account codes, replaced as OP replaced them. For each check below:") "</div>" \
+                "<ul class=\"plain\"><li>" html("Run its query as SYS on the database's machine. It shows client data: keep what it returns there.") "</li>" \
+                "<li>Put its lines in <code>" html(SITE_TEXT) "</code>" html(" (create the file if there is none), and remove the # of the " \
+                "line you choose. A site row replaces every shipped row of its column: the lines repeat those that stay.") "</li>" \
+                "<li>Run EPF again on this copy, a dry run first: <code>" LAUNCHER " " OPTION "dryrun</code>, then <code>" LAUNCHER "</code>. " \
+                html("It does again the parts the new rows change, and verifies again.") "</li></ul>"
+        for (i = 1; i <= VF_N; i++) {
+            inner = inner "<h3><code>" html(VF_CHECK[i]) "</code></h3>"
+            if (VF_QUERY[i] != "") inner = inner "<div class=\"q\"><button type=\"button\">Copy</button><pre>" html(VF_QUERY[i]) "</pre></div>"
+            if (VF_ROWS[i] != "") inner = inner "<div class=\"q\"><button type=\"button\">Copy</button><pre>" html(VF_ROWS[i]) "</pre></div>"
+        }
+        cards[++ncards] = card("To settle what was left for review", inner)
+    }
+
     # The checks.
     if (CHK_N > 0) {
         li = ""
@@ -461,8 +481,10 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
     } else if (verdict == "PASS") {
         todo[++ntodo] = "Keep this folder with the copy: report.html, verify.txt and manifest.txt say what was done to it."
     } else if (verdict == "REVIEW REQUIRED") {
-        todo[++ntodo] = "Decide on what was left for review and on the columns with no rule (above), and give each its rule in " INVENTORY_TEXT \
-                        " for the next copy: KEEP when it holds no client data."
+        if (VF_N > 0) todo[++ntodo] = "If your assessment says so, settle what was left for review: the card above gives, for each check, " \
+                                      "a query that lists its values and the lines for <code>" html(SITE_TEXT) "</code>. Then run EPF again on this copy."
+        else todo[++ntodo] = "Decide on what was left for review and on the columns with no rule (above), and give each its rule in <code>" \
+                             html(SITE_TEXT) "</code>: KEEP when it holds no client data. Then run EPF again on this copy."
         if (verifyCmd != "") todo[++ntodo] = "To verify this copy again: <code>" html(verifyCmd) "</code>"
         todo[++ntodo] = "Keep this folder with the copy: report.html, verify.txt and manifest.txt say what was done to it."
     } else if (verdict == "INCOMPLETE") {

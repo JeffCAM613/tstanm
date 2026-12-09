@@ -32,7 +32,7 @@ cp "$src"/*.txt "$work/awk/"
 cp "$src"/*.txt "$work/ps/"
 
 # The Linux texts written as on Windows: the paths the awk programs keep.
-winpaths() { sed 's#config/inventory_epf\.csv#config\\inventory_epf.csv#g; s#epf/sql/run/recover\.sql#epf\\sql\\run\\recover.sql#g'; }
+winpaths() { sed 's#config/inventory_epf\.csv#config\\inventory_epf.csv#g; s#config/inventory_epf_custom\.csv#config\\inventory_epf_custom.csv#g; s#epf/sql/run/recover\.sql#epf\\sql\\run\\recover.sql#g'; }
 
 # The first difference of two files, with what is around it.
 show_diff() {

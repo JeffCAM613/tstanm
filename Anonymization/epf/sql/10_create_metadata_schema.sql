@@ -385,7 +385,10 @@ BEGIN
    ) TABLESPACE ' || c_tbs_data);
 
    -- config/inventory_epf.csv as the run loaded it, row by row: what the
-   -- verification checks, independently of the lists inside the packages.
+   -- verification checks, independently of the lists inside the packages. From
+   -- 0.9.4 the codes and free-text parts add to their lists the site rows of
+   -- their rules (source CUSTOM), and a part's rows decide whether a new run
+   -- does it again (epf_part_rows).
    ensure_table('EPF_ITEM', 'CREATE TABLE ' || c_meta_owner || '.epf_item (
       seq NUMBER NOT NULL,
       table_name VARCHAR2(128) NOT NULL,
@@ -421,6 +424,28 @@ BEGIN
       check_name VARCHAR2(300) NOT NULL,
       detail VARCHAR2(2000),
       checked_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL
+   ) TABLESPACE ' || c_tbs_data);
+
+   -- How to settle a check the verification left for review (0.9.4): a query
+   -- that lists its values, and the lines of the site inventory that decide
+   -- them (report.html, verify.txt).
+   ensure_table('EPF_VERIFY_FIX', 'CREATE TABLE ' || c_meta_owner || '.epf_verify_fix (
+      run_id NUMBER,
+      seq NUMBER NOT NULL,
+      check_name VARCHAR2(300) NOT NULL,
+      query_text VARCHAR2(4000),
+      rows_text VARCHAR2(4000),
+      checked_at TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL
+   ) TABLESPACE ' || c_tbs_data);
+
+   -- The inventory rows each part was done with (0.9.4): a new run applies a part
+   -- that can run again when its rows changed since (30_install_engine.sql).
+   ensure_table('EPF_PART_ROWS', 'CREATE TABLE ' || c_meta_owner || '.epf_part_rows (
+      run_id NUMBER NOT NULL,
+      part VARCHAR2(20) NOT NULL,
+      rows_key VARCHAR2(100) NOT NULL,
+      done_at DATE DEFAULT SYSDATE NOT NULL,
+      CONSTRAINT pk_epf_part_rows PRIMARY KEY (run_id, part) USING INDEX TABLESPACE ' || c_tbs_index || '
    ) TABLESPACE ' || c_tbs_data);
 
    -- The undo settings of the database before a run changed them for its work
@@ -474,6 +499,7 @@ BEGIN
       EXECUTE IMMEDIATE 'GRANT SELECT ON ' || c_meta_owner || '.epf_item TO ' || c_epf_owner;
       EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE ON ' || c_meta_owner || '.epf_trigger_state TO ' || c_epf_owner;
       EXECUTE IMMEDIATE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' || c_meta_owner || '.epf_batch TO ' || c_epf_owner;
+      EXECUTE IMMEDIATE 'GRANT SELECT, INSERT ON ' || c_meta_owner || '.epf_part_rows TO ' || c_epf_owner;
 
       SELECT COUNT(*) INTO v_count
         FROM dba_tables

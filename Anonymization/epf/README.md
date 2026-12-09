@@ -7,6 +7,9 @@ PowerShell 5.1, which Windows has. Either way it needs sqlplus, on the database 
 another one that reaches the database. Both launchers do the same run with the same screen, and
 leave the same files. What it covers is listed in `config/inventory_epf.csv`.
 
+The guides say more: `docs/EPF_User_Guide.md` for the person who runs it, including how to
+settle what a run left for review, and `docs/EPF_Technical_Guide.md` for how it works.
+
 ## Files
 
 | Path | What it holds |
@@ -71,6 +74,15 @@ epf\run_epf_anonymization.bat /help
 - **Nine parts, in order:** account numbers, party and account codes, bank identifiers (BIC),
   references, key/value fields, free text, labels, codes in text and users, settings and hashes.
   A part on small tables is one transaction. A new run resumes from the first part not done.
+  Each part has its own list of columns. The codes part also takes the site rows (source CUSTOM)
+  `CODE` `PARTY` and `BANK_ACCOUNT`, and the free-text part the site `NULL_OUT` rows without
+  `[only-if]`.
+- **A part done again:** each completed part records the inventory rows it was done with
+  (`anon_meta.epf_part_rows`). A new run does the codes, the free text, and the settings and
+  hashes again when their rows changed, or when the run before did not record them (a version
+  before 0.9.4). It also does the settings after any other part. They change only what is still
+  to change. The other parts are done once: a change of their rows applies to the next copy (a
+  warning).
 - **Big tables, in batches:** a statement over a table of `BATCH_MIN_ROWS` rows or more (default
   100,000) runs batch by batch over the table's blocks, each committed, sized as OP sizes its own:
   the first at most 1,024 blocks, each next one up to four times the one before, none above a
@@ -134,7 +146,11 @@ epf\run_epf_anonymization.bat /help
   database restarted), `sqlplus sys@<database> as sysdba @epf/sql/run/recover.sql <run id>`
   ends it: it enables the triggers it disabled, puts the undo back and drops the index. Then a
   new run resumes.
-- **At the end:** the verifier runs.
+- **At the end:** the verifier runs. For each item it leaves for review it gives a query that
+  lists its values, and the lines of the site inventory (`config/inventory_epf_custom.csv`) that
+  settle it (`anon_meta.epf_verify_fix`; `verify.txt`; report.html). After the lines are put in,
+  a run again on the same copy applies them and verifies again.
+  `tests/manual/epf_left_for_review.sql` (read-only, counts only) says what the values are.
 
 | Exit code | Meaning |
 |-----------|---------|

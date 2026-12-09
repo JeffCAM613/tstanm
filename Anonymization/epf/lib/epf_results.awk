@@ -159,9 +159,10 @@ function add_check(line,   f) {
 #   CHK_*      the checks                    P_*     the parts, by part key
 #   IT_*       the inventory items           ST_*    the logged steps
 #   UNC_*      the columns with no rule      TRIG_*  the triggers
-#   V_*        the verification
+#   V_*        the verification            VF_*    how to settle what it left
+#                                            for review: query, site rows
 function read_results(file,   line, tag, p, f, n, i, k) {
-    CHK_N = 0; IT_N = 0; ST_N = 0; V_N = 0; UNC_N = 0
+    CHK_N = 0; IT_N = 0; ST_N = 0; V_N = 0; UNC_N = 0; VF_N = 0
     RUN_SET = 0; TX_KEPT = 0; TABLES_CHANGED = 0; UNC_COUNT = 0
     TRIGGERS = 0; TRIG_DISABLED = 0; TRIG_ENABLED = 0
     for (i = 1; i <= PART_N; i++) {
@@ -221,6 +222,16 @@ function read_results(file,   line, tag, p, f, n, i, k) {
             V_N++
             V_PART[V_N] = f[1]; V_STATUS[V_N] = f[2]; V_BAD[V_N] = to_number(f[3]); V_TOTAL[V_N] = to_number(f[4])
             V_CHECK[V_N] = f[5]; V_DETAIL[V_N] = (n >= 7) ? f[6] : ""
+        } else if (tag == "ANON_R_VFIX") {
+            split_fields(line, f, 3)
+            VF_N++
+            VF_SEQ[VF_N] = f[1]; VF_CHECK[VF_N] = f[2]; VF_QUERY[VF_N] = ""; VF_ROWS[VF_N] = ""
+        } else if (tag == "ANON_R_VFIXQ" || tag == "ANON_R_VFIXR") {
+            split_fields(line, f, 3)
+            for (i = VF_N; i >= 1 && VF_SEQ[i] != f[1]; i--) continue
+            if (i < 1) continue
+            if (tag == "ANON_R_VFIXQ") VF_QUERY[i] = VF_QUERY[i] (VF_QUERY[i] == "" ? "" : "\n") f[2]
+            else VF_ROWS[i] = VF_ROWS[i] (VF_ROWS[i] == "" ? "" : "\n") f[2]
         }
     }
     close(file)
@@ -382,10 +393,12 @@ function good_to_know(dry,   i) {
     }
     if (PARTS_SKIPPED > 0 && dry) {
         GK[++GK_N] = fmt_plural(PARTS_SKIPPED, "part") " had been done by an earlier run on this database (" SKIPPED_BY \
-                     "): a run skips " (PARTS_SKIPPED == 1 ? "it" : "them") ", for a part is done once."
+                     "): a run skips " (PARTS_SKIPPED == 1 ? "it" : "them") ", for a part is done once (the codes, free text and " \
+                     "settings again when their inventory rows change)."
     } else if (PARTS_SKIPPED > 0) {
         GK[++GK_N] = fmt_plural(PARTS_SKIPPED, "part") " had been done by an earlier run on this database (" SKIPPED_BY \
-                     ") and " (PARTS_SKIPPED == 1 ? "was" : "were") " skipped: a part is done once. The verification checks " \
+                     ") and " (PARTS_SKIPPED == 1 ? "was" : "were") " skipped: a part is done once (the codes, free text and " \
+                     "settings again when their inventory rows change). The verification checks " \
                      (PARTS_SKIPPED == 1 ? "it" : "them") " all the same."
     }
     if (dry && TRIGGERS > 0) {

@@ -45,6 +45,9 @@
 --   ANON_R_UNCLASSIFIED_COUNT  how many there are
 --   ANON_R_V         part, status, bad rows, rows, check, detail: the
 --                    verification of this run
+--   ANON_R_VFIX      n, check: a check left for review, and how to settle it
+--                    (0.9.4): its query (ANON_R_VFIXQ|n|line) and the lines of
+--                    the site inventory (ANON_R_VFIXR|n|line), a line each
 --   ANON_R_END
 -- ============================================================================
 
@@ -341,6 +344,38 @@ BEGIN
       put('ANON_R_V|' || v.part || '|' || v.status || '|' || v.bad_rows || '|' || v.total_rows || '|' || clean(v.check_name)
           || '|' || CASE WHEN v.status NOT IN ('PASS', 'SKIP') THEN clean(v.detail) END);
    END LOOP;
+
+   -- How to settle what the verification left for review (0.9.4): for each check,
+   -- its query and the lines of the site inventory, a line each.
+   DECLARE
+      c       SYS_REFCURSOR;
+      v_seq   NUMBER;
+      v_check VARCHAR2(300);
+      v_query VARCHAR2(4000);
+      v_rows  VARCHAR2(4000);
+      PROCEDURE put_text(p_tag IN VARCHAR2, p_text IN VARCHAR2) IS
+      BEGIN
+         FOR k IN 1 .. NVL(REGEXP_COUNT(p_text, '[^' || CHR(10) || ']+'), 0) LOOP
+            put(p_tag || '|' || v_seq || '|' || REPLACE(REGEXP_SUBSTR(p_text, '[^' || CHR(10) || ']+', 1, k), CHR(13)));
+         END LOOP;
+      END put_text;
+   BEGIN
+      OPEN c FOR 'SELECT seq, check_name, query_text, rows_text FROM anon_meta.epf_verify_fix'
+              || ' WHERE run_id = :1 ORDER BY seq' USING v_run;
+      LOOP
+         FETCH c INTO v_seq, v_check, v_query, v_rows;
+         EXIT WHEN c%NOTFOUND;
+         put('ANON_R_VFIX|' || v_seq || '|' || clean(v_check));
+         put_text('ANON_R_VFIXQ', v_query);
+         put_text('ANON_R_VFIXR', v_rows);
+      END LOOP;
+      CLOSE c;
+   EXCEPTION
+      WHEN OTHERS THEN
+         IF SQLCODE <> -942 THEN
+            RAISE;   -- -942: an ANON_META of before 0.9.4
+         END IF;
+   END;
 END;
 /
 

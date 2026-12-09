@@ -197,7 +197,8 @@ SELECT 'ANON_CHECK|' || seq || '|' || code
  ORDER BY seq;
 
 -- What each part will do: its tables here, its rows of the inventory, and
--- whether an earlier run on this database did it already (it is skipped).
+-- whether an earlier run on this database did it already (it is skipped,
+-- unless it is one done again: its inventory rows changed since).
 DECLARE
    v_mask   VARCHAR2(1);
    v_key    VARCHAR2(30);
@@ -209,7 +210,10 @@ BEGIN
    SELECT MAX(mask_bank) INTO v_mask FROM anon_meta.epf_run WHERE run_id = :run;
    FOR i IN 1 .. REGEXP_COUNT(oppayments.epf_anon_engine.slice_keys, '[^ ]+') LOOP
       v_key := REGEXP_SUBSTR(oppayments.epf_anon_engine.slice_keys, '[^ ]+', 1, i);
-      v_done := oppayments.epf_anon_engine.slice_done_in(v_key, v_mask);
+      v_done := NULL;
+      IF oppayments.epf_anon_engine.slice_state(v_key, v_mask) = 'DONE' THEN
+         v_done := oppayments.epf_anon_engine.slice_done_in(v_key, v_mask);
+      END IF;
       EXECUTE IMMEDIATE 'SELECT COUNT(*), COUNT(DISTINCT CASE WHEN t.table_name IS NOT NULL THEN i.table_name END)'
          || ' FROM anon_meta.epf_item i LEFT JOIN dba_tables t ON t.owner = ''OPPAYMENTS'' AND t.table_name = i.table_name'
          || ' WHERE ' || oppayments.epf_anon_engine.slice_items(v_key)

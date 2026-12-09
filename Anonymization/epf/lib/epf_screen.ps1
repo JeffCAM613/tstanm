@@ -765,12 +765,27 @@ function Split-Fields {
     return ,$f
 }
 
+# A line of the query (Query) or of the site rows (Rows) of a check left for
+# review, added to the check of its number.
+function Add-FixLine {
+    param($Fixes, [string]$Line, [string]$Field)
+    $f = Split-Fields $Line 3
+    for ($i = $Fixes.Count - 1; $i -ge 0; $i--) {
+        if ($Fixes[$i].Seq -ceq $f[1]) {
+            if ($Fixes[$i].$Field -eq '') { $Fixes[$i].$Field = $f[2] } else { $Fixes[$i].$Field = $Fixes[$i].$Field + "`n" + $f[2] }
+            return
+        }
+    }
+}
+
 # The lines of results.sql (the results.txt of a run folder), as one object:
 #   Run           the run, when there is an ANON_R_RUN line
 #   TxKept        $true when the run kept the bank details of the payments
 #   Parts         by part key: Status, Tables, Rows, Ms, By, Msg, Kept ($true:
 #                 it stopped or failed between two batches, and keeps them)
 #   Checks, Items, Steps, Unclassified (and UncCount), the triggers, Verify
+#   Fixes         how to settle what the verification left for review: Seq,
+#                 Check, Query and Rows (their lines joined by a line feed)
 function ConvertFrom-Results {
     param([string[]]$Lines)
     $r = [pscustomobject]@{
@@ -779,7 +794,8 @@ function ConvertFrom-Results {
         Steps = (New-Object 'System.Collections.Generic.List[object]');
         Unclassified = (New-Object 'System.Collections.Generic.List[object]'); UncCount = [double]0;
         Triggers = [double]0; TrigDisabled = [double]0; TrigEnabled = [double]0;
-        Verify = (New-Object 'System.Collections.Generic.List[object]')
+        Verify = (New-Object 'System.Collections.Generic.List[object]');
+        Fixes = (New-Object 'System.Collections.Generic.List[object]')
     }
     foreach ($k in $script:PartKeys) {
         $r.Parts[$k] = [pscustomobject]@{ Status = ''; Tables = [double]0; Rows = [double]0; Ms = [double]0; By = ''; Msg = ''; Kept = $false }
@@ -835,6 +851,12 @@ function ConvertFrom-Results {
                 $r.Verify.Add([pscustomobject]@{ Part = $f[1]; Status = $f[2]; Bad = (ConvertTo-Number $f[3]); Total = (ConvertTo-Number $f[4]);
                                                  Check = $f[5]; Detail = $f[6] })
             }
+            'ANON_R_VFIX' {
+                $f = Split-Fields $line 3
+                $r.Fixes.Add([pscustomobject]@{ Seq = $f[1]; Check = $f[2]; Query = ''; Rows = '' })
+            }
+            'ANON_R_VFIXQ' { Add-FixLine $r.Fixes $line 'Query' }
+            'ANON_R_VFIXR' { Add-FixLine $r.Fixes $line 'Rows' }
         }
     }
     $r.Checks = ConvertFrom-CheckLines $checkLines.ToArray()
@@ -1131,12 +1153,14 @@ function Get-GoodToKnow {
         $it = 'them'
         if ($one) { $it = 'it' }
         $items += ((Format-Plural $Fig.PartsSkipped 'part') + ' had been done by an earlier run on this database (' + $Fig.SkippedBy +
-                   '): a run skips ' + $it + ', for a part is done once.')
+                   '): a run skips ' + $it + ', for a part is done once (the codes, free text and ' +
+                   'settings again when their inventory rows change).')
     } elseif ($Fig.PartsSkipped -gt 0) {
         $was = 'were'; $it = 'them'
         if ($one) { $was = 'was'; $it = 'it' }
         $items += ((Format-Plural $Fig.PartsSkipped 'part') + ' had been done by an earlier run on this database (' + $Fig.SkippedBy +
-                   ') and ' + $was + ' skipped: a part is done once. The verification checks ' + $it + ' all the same.')
+                   ') and ' + $was + ' skipped: a part is done once (the codes, free text and ' +
+                   'settings again when their inventory rows change). The verification checks ' + $it + ' all the same.')
     }
     if ($DryRun -and $Results.Triggers -gt 0) {
         $items += ('A run disables the ' + (Format-Count $Results.Triggers) + ' UPDATE triggers of OPPAYMENTS while it works, and enables them again at its end.')
@@ -1231,8 +1255,9 @@ function Show-DoneEnd {
     switch ($End.Verdict) {
         'PASS' { Write-Wrapped '  Next     ' 'keep this run folder with the copy: report.html, verify.txt and manifest.txt say what was done to it.' }
         'REVIEW REQUIRED' {
-            Write-Wrapped '  Next     ' ('decide on what was left for review and on the columns with no rule (report.html), and give each its rule in ' +
-                                       'config\inventory_epf.csv for the next copy - KEEP when it holds no client data. To verify this copy again: ' + $State.VerifyHint)
+            Write-Wrapped '  Next     ' ('decide on what was left for review and on the columns with no rule: report.html gives, for each, a query that ' +
+                                       'lists its values and the lines for the site inventory - KEEP when it holds no client data. Then run EPF again ' +
+                                       'on this copy, a dry run first. To verify this copy again: ' + $State.VerifyHint)
         }
         'INCOMPLETE' {
             Write-Wrapped '  Next     ' 'to complete it, run again and answer Y for the bank details of the payments (/bank y): the parts that depend on them are done again, the others are skipped.'

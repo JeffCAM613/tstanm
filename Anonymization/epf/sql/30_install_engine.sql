@@ -49,7 +49,7 @@ END;
 /
 
 CREATE OR REPLACE PACKAGE &epf_owner..epf_anon_engine AUTHID DEFINER AS
-   c_version CONSTANT VARCHAR2(20) := '0.9.3';
+   c_version CONSTANT VARCHAR2(20) := '0.9.4';
 
    FUNCTION tool_version RETURN VARCHAR2;
    FUNCTION current_run_id RETURN NUMBER;
@@ -88,6 +88,9 @@ CREATE OR REPLACE PACKAGE &epf_owner..epf_anon_engine AUTHID DEFINER AS
    -- The run on this database that completed the part (NULL: none). A part done with the
    -- bank details kept counts as done only while they are kept (p_mask N).
    FUNCTION slice_done_in(p_key IN VARCHAR2, p_mask IN VARCHAR2) RETURN NUMBER;
+   -- What a run does with the part (0.9.4): TODO, not done yet; AGAIN, done, and done
+   -- again (one that can run again, whose inventory rows changed since); DONE, skipped.
+   FUNCTION slice_state(p_key IN VARCHAR2, p_mask IN VARCHAR2) RETURN VARCHAR2;
    -- A dry run: each part's rehearsal (read-only); a part that would refuse is listed, and
    -- the others are still counted.
    PROCEDURE count_slices;
@@ -208,6 +211,9 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
    -- and the rows of its table.
    g_page_no        PLS_INTEGER := 0;
    g_page_total     NUMBER;
+   -- The parts of this pass that were not skipped: the settings and hashes, made
+   -- last, are done again after any of them.
+   g_parts_run      PLS_INTEGER := 0;
 
    FUNCTION tool_version RETURN VARCHAR2 IS
    BEGIN
@@ -623,7 +629,8 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
                    CASE WHEN v_count = 0 THEN 'no REVIEW column holds a value'
                         ELSE v_count || ' REVIEW column(s) hold values' END,
                    CASE WHEN v_count > 0 THEN 'Their values are left as they are: the run ends REVIEW REQUIRED.' END,
-                   CASE WHEN v_count > 0 THEN 'Decide the rule of each one in config/inventory_epf.csv and in the EPF parts.' END);
+                   CASE WHEN v_count > 0 THEN 'After the run, report.html gives for each one a query that lists its values and'
+                                              || ' the lines of the site inventory that decide them.' END);
       END IF;
 
       -- Key/value tables: a value under a key the inventory does not know refuses the run
@@ -654,7 +661,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
       -- would stop the codes part after the account numbers changed - found here, before any
       -- change, unless the part is done already. The count gives the codes OP's map never had
       -- a replacement of EPF's own, rolled back here: the step log notes them (WARN).
-      IF v_one_run AND slice_done_in('CODES', g_mask) IS NULL THEN
+      IF v_one_run AND slice_state('CODES', g_mask) <> 'DONE' THEN
          set_progress('PLAN', 'looking for party and account codes with no translation');
          BEGIN
             EXECUTE IMMEDIATE 'BEGIN :n := ' || c_epf_owner || '.epf_e2b_codes.check_codes(:r); END;'
@@ -1047,6 +1054,119 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
       END IF;
       RETURN v_run;
    END slice_done_in;
+
+   -- The parts that can be done again over their own result (0.9.4): each changes
+   -- only a value still to change - a code with no replacement yet, free text not
+   -- emptied yet, a hash that is not right - so a second pass changes only what
+   -- the first one left: the values of an inventory row added since, say. The
+   -- others are done once on a copy.
+   FUNCTION slice_twice(p_key IN VARCHAR2) RETURN BOOLEAN IS
+   BEGIN
+      RETURN p_key IN ('CODES', 'NULLOUT', 'CONFIG');
+   END slice_twice;
+
+   -- A part, in words, for the notes of a run.
+   FUNCTION slice_words(p_key IN VARCHAR2) RETURN VARCHAR2 IS
+   BEGIN
+      RETURN CASE p_key
+                WHEN 'A3'       THEN 'account numbers'
+                WHEN 'CODES'    THEN 'party and account codes'
+                WHEN 'BIC'      THEN 'bank identifiers'
+                WHEN 'REFS'     THEN 'references'
+                WHEN 'KEYVALUE' THEN 'key/value fields'
+                WHEN 'NULLOUT'  THEN 'free text'
+                WHEN 'LABELS'   THEN 'labels'
+                WHEN 'TEXT'     THEN 'codes in text and users'
+                WHEN 'CONFIG'   THEN 'settings and hashes'
+             END;
+   END slice_words;
+
+   -- The inventory rows of a part as one value: how many, and the sum of a hash of
+   -- each one's table, column, rule, category and column options (the [...] of its
+   -- notes, not their words).
+   FUNCTION slice_rows(p_key IN VARCHAR2) RETURN VARCHAR2 IS
+      v_n NUMBER;
+      v_h NUMBER;
+   BEGIN
+      EXECUTE IMMEDIATE 'SELECT COUNT(*), NVL(SUM(ORA_HASH(UPPER(table_name) || ''|'' || UPPER(column_name)'
+         || ' || ''|'' || UPPER(rule) || ''|'' || UPPER(category) || ''|'' || LOWER(REGEXP_REPLACE('
+         || ' REGEXP_REPLACE(NVL(notes, '' ''), ''(\[[^]]*\])|[^[]+|\['', ''\1''), ''[[:space:]]+'', '' '')))), 0)'
+         || '  FROM ' || c_meta_owner || '.epf_item WHERE ' || slice_items(p_key)
+         INTO v_n, v_h;
+      RETURN v_n || ':' || v_h;
+   END slice_rows;
+
+   -- The inventory rows a run recorded for a part it did (NULL: none - a run of a
+   -- version before 0.9.4, or a session lost before it recorded them).
+   FUNCTION slice_rows_in(p_key IN VARCHAR2, p_run IN NUMBER) RETURN VARCHAR2 IS
+      v_key VARCHAR2(100);
+   BEGIN
+      EXECUTE IMMEDIATE 'SELECT MAX(rows_key) FROM ' || c_meta_owner || '.epf_part_rows'
+                     || ' WHERE run_id = :1 AND part = :2'
+         INTO v_key USING p_run, p_key;
+      RETURN v_key;
+   EXCEPTION
+      WHEN OTHERS THEN
+         IF SQLCODE = -942 THEN
+            RETURN NULL;   -- an ANON_META of before 0.9.4
+         END IF;
+         RAISE;
+   END slice_rows_in;
+
+   -- The inventory rows of a part, once a run has done it.
+   PROCEDURE note_rows(p_key IN VARCHAR2) IS
+      PRAGMA AUTONOMOUS_TRANSACTION;
+   BEGIN
+      EXECUTE IMMEDIATE 'INSERT INTO ' || c_meta_owner || '.epf_part_rows (run_id, part, rows_key)'
+                     || ' VALUES (:1, :2, :3)'
+         USING g_run_id, p_key, slice_rows(p_key);
+      COMMIT;
+   EXCEPTION
+      WHEN DUP_VAL_ON_INDEX THEN
+         ROLLBACK;
+   END note_rows;
+
+   -- Why a part an earlier run did (p_done) is done again, in a note for the run;
+   -- NULL when it is skipped. p_others: a part before it is done in this pass, after
+   -- which the settings and hashes, made last, are done again.
+   FUNCTION slice_again(p_key IN VARCHAR2, p_done IN NUMBER, p_others IN BOOLEAN) RETURN VARCHAR2 IS
+      v_was VARCHAR2(100);
+      v_run VARCHAR2(10) := 'E-' || LPAD(p_done, 6, '0');
+   BEGIN
+      IF NOT slice_twice(p_key) THEN
+         RETURN NULL;
+      END IF;
+      v_was := slice_rows_in(p_key, p_done);
+      IF v_was IS NULL THEN
+         RETURN 'The part of the ' || slice_words(p_key) || ' is done again: run ' || v_run
+             || ', of a version before 0.9.4, did not record its inventory rows. What that run changed'
+             || ' is not changed again.';
+      ELSIF v_was <> slice_rows(p_key) THEN
+         RETURN 'The part of the ' || slice_words(p_key) || ' is done again: its inventory rows changed since run '
+             || v_run || ' did it. What that run changed is not changed again.';
+      ELSIF p_key = 'CONFIG' AND p_others THEN
+         RETURN 'The settings and hashes are done again, after a part done in this run: the hashes are made last.';
+      END IF;
+      RETURN NULL;
+   END slice_again;
+
+   FUNCTION slice_state(p_key IN VARCHAR2, p_mask IN VARCHAR2) RETURN VARCHAR2 IS
+      v_done   NUMBER := slice_done_in(p_key, p_mask);
+      v_others BOOLEAN := FALSE;
+   BEGIN
+      IF v_done IS NULL THEN
+         RETURN 'TODO';
+      END IF;
+      -- The settings and hashes are the last part: after any other one done in the run.
+      IF p_key = 'CONFIG' THEN
+         FOR i IN 1 .. REGEXP_COUNT(c_parts, '[^ ]+') - 1 LOOP
+            IF slice_state(REGEXP_SUBSTR(c_parts, '[^ ]+', 1, i), p_mask) <> 'DONE' THEN
+               v_others := TRUE;
+            END IF;
+         END LOOP;
+      END IF;
+      RETURN CASE WHEN slice_again(p_key, v_done, v_others) IS NOT NULL THEN 'AGAIN' ELSE 'DONE' END;
+   END slice_state;
 
    PROCEDURE set_mask(p_mask IN VARCHAR2) IS
    BEGIN
@@ -1889,6 +2009,8 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
    -- the live view and the report.
    PROCEDURE run_slice(p_key IN VARCHAR2, p_apply IN BOOLEAN) IS
       v_done   NUMBER;
+      v_again  VARCHAR2(400);
+      v_was    VARCHAR2(100);
       v_tables NUMBER;
       v_rows   NUMBER;
       v_start  PLS_INTEGER;
@@ -1897,9 +2019,22 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
    BEGIN
       v_done := slice_done_in(p_key, g_mask);
       IF v_done IS NOT NULL THEN
-         log_step('SLICE', p_key, NULL, 'SKIPPED', 0, 'Done by run E-' || LPAD(v_done, 6, '0'));
-         RETURN;
+         -- 0.9.4: a part that can be done again is, when its inventory rows changed since.
+         v_again := slice_again(p_key, v_done, g_parts_run > 0);
+         IF v_again IS NULL THEN
+            v_was := slice_rows_in(p_key, v_done);
+            IF NOT slice_twice(p_key) AND v_was IS NOT NULL AND v_was <> slice_rows(p_key) THEN
+               log_step('PART_CHANGED', p_key, NULL, 'WARN', 0,
+                        'The inventory rows of the ' || slice_words(p_key) || ' changed since run E-'
+                        || LPAD(v_done, 6, '0') || ' did them. That part is done once on a copy:'
+                        || ' the change applies to the next copy.');
+            END IF;
+            log_step('SLICE', p_key, NULL, 'SKIPPED', 0, 'Done by run E-' || LPAD(v_done, 6, '0'));
+            RETURN;
+         END IF;
+         log_step('PART_AGAIN', p_key, NULL, 'WARN', 0, v_again);
       END IF;
+      g_parts_run := g_parts_run + 1;
       slice_scope(p_key, v_tables, v_rows);
       log_step('SLICE', p_key, NULL, 'BEGIN', v_tables, slice_tag(p_key));
       set_progress(p_key, CASE WHEN p_apply THEN 'anonymizing' ELSE 'counting' END, v_tables, v_rows);
@@ -1939,6 +2074,9 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
             RAISE;
       END;
       log_step('SLICE', p_key, NULL, 'DONE', v_tables, NULL, (DBMS_UTILITY.GET_TIME - v_start) * 10);
+      IF p_apply THEN
+         note_rows(p_key);
+      END IF;
    END run_slice;
 
    PROCEDURE count_slices IS
@@ -1953,6 +2091,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
       IF g_mask IS NULL THEN
          RAISE_APPLICATION_ERROR(-20854, 'Give the bank-details answer (set_mask) before the count.');
       END IF;
+      g_parts_run := 0;
       FOR i IN 1 .. REGEXP_COUNT(c_parts, '[^ ]+') LOOP
          v_key := REGEXP_SUBSTR(c_parts, '[^ ]+', 1, i);
          check_stop;
@@ -1995,10 +2134,12 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_anon_engine AS
       IF g_mask IS NULL THEN
          RAISE_APPLICATION_ERROR(-20854, 'Give the bank-details answer (set_mask) before the apply.');
       END IF;
-      -- Every part done by earlier runs: each one is said skipped, and the triggers stay as they are.
+      g_parts_run := 0;
+      -- Every part done by earlier runs, and none to do again: each one is said skipped,
+      -- and the triggers stay as they are.
       v_todo := 0;
       FOR i IN 1 .. REGEXP_COUNT(c_parts, '[^ ]+') LOOP
-         IF slice_done_in(REGEXP_SUBSTR(c_parts, '[^ ]+', 1, i), g_mask) IS NULL THEN
+         IF slice_state(REGEXP_SUBSTR(c_parts, '[^ ]+', 1, i), g_mask) <> 'DONE' THEN
             v_todo := v_todo + 1;
          END IF;
       END LOOP;

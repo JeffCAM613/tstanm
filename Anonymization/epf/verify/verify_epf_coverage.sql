@@ -129,6 +129,11 @@ DECLARE
    v_warned   PLS_INTEGER := 0;
    v_skipped  PLS_INTEGER := 0;
 
+   -- How to settle what was left for review (anon_meta.epf_verify_fix, 0.9.4): an
+   -- ANON_META of an earlier version has no such table, and goes without.
+   v_fixes    PLS_INTEGER := 0;
+   v_fix_ok   BOOLEAN := TRUE;
+
    -- One inventory row, with what the database says of its column.
    TYPE t_item IS RECORD (
       seq      NUMBER,
@@ -421,6 +426,119 @@ DECLARE
       record(p_part, c_review, p_check, NULL, NULL,
              'could not be checked (' || SUBSTR(p_error, 1, 300) || '): look at it by hand');
    END not_checked;
+
+
+   -- =========================================================================
+   -- How to settle values nobody decided on (0.9.4): a query that lists them,
+   -- and the lines of the site inventory that decide them. report.html shows
+   -- both, with a Copy button; so does the end of this script.
+   -- =========================================================================
+
+   PROCEDURE add_fix(p_check IN VARCHAR2, p_query IN VARCHAR2, p_rows IN VARCHAR2) IS
+      PRAGMA AUTONOMOUS_TRANSACTION;
+   BEGIN
+      IF NOT v_fix_ok THEN
+         RETURN;
+      END IF;
+      -- A text cut short would be a broken query or a broken row: none is kept instead.
+      EXECUTE IMMEDIATE 'INSERT INTO anon_meta.epf_verify_fix (run_id, seq, check_name, query_text, rows_text)'
+                     || ' VALUES (:1, :2, :3, :4, :5)'
+         USING v_run, v_fixes + 1, SUBSTRB(p_check, 1, 300),
+               CASE WHEN LENGTHB(p_query) <= 4000 THEN p_query END,
+               CASE WHEN LENGTHB(p_rows) <= 4000 THEN p_rows END;
+      COMMIT;
+      v_fixes := v_fixes + 1;
+   EXCEPTION
+      WHEN OTHERS THEN
+         ROLLBACK;
+         IF fatal(SQLCODE) THEN
+            RAISE;
+         END IF;
+         v_fix_ok := FALSE;
+   END add_fix;
+
+
+   -- An inventory row as a line of the site file: table,column,rule,category,CUSTOM,notes.
+   FUNCTION csv_line(p_tab IN VARCHAR2, p_col IN VARCHAR2, p_rule IN VARCHAR2, p_cat IN VARCHAR2,
+                     p_notes IN VARCHAR2) RETURN VARCHAR2 IS
+   BEGIN
+      RETURN LOWER(p_tab) || ',' || LOWER(p_col) || ',' || UPPER(p_rule) || ',' || UPPER(p_cat) || ',CUSTOM,' || p_notes;
+   END csv_line;
+
+
+   -- The rows of a column in the inventory as loaded, as lines of the site file, but
+   -- for item p_skip: a site row replaces every shipped row of its column, so the
+   -- site file repeats those it keeps.
+   FUNCTION column_rows(p_tab IN VARCHAR2, p_col IN VARCHAR2, p_skip IN PLS_INTEGER DEFAULT NULL) RETURN VARCHAR2 IS
+      v_out VARCHAR2(32767);
+   BEGIN
+      FOR j IN 1 .. g_items.COUNT LOOP
+         IF g_items(j).tab = p_tab AND g_items(j).col = p_col AND j <> NVL(p_skip, 0) THEN
+            v_out := v_out || csv_line(g_items(j).tab, g_items(j).col, g_items(j).rule, g_items(j).cat,
+                                       g_items(j).notes) || CHR(10);
+         END IF;
+      END LOOP;
+      RETURN v_out;
+   END column_rows;
+
+
+   -- One commented-out line of the site file per rule a column could take (p_rules:
+   -- RULE,CATEGORY pairs), each with p_opts and a word on what it does: the line
+   -- whose # is removed decides the values. Pasted as they are, they decide nothing.
+   FUNCTION choices(p_tab IN VARCHAR2, p_col IN VARCHAR2, p_opts IN VARCHAR2, p_rules IN VARCHAR2) RETURN VARCHAR2 IS
+      v_out  VARCHAR2(32767);
+      v_pair VARCHAR2(60);
+      v_rule VARCHAR2(30);
+      v_cat  VARCHAR2(30);
+      i      PLS_INTEGER := 1;
+   BEGIN
+      LOOP
+         v_pair := REGEXP_SUBSTR(p_rules, '[^ ]+', 1, i);
+         EXIT WHEN v_pair IS NULL;
+         i := i + 1;
+         v_rule := REGEXP_SUBSTR(v_pair, '^[^,]+');
+         v_cat  := REGEXP_SUBSTR(v_pair, '[^,]+$');
+         v_out := v_out || '#' || csv_line(p_tab, p_col, v_rule, v_cat, LTRIM(p_opts || ' '
+               || CASE WHEN v_rule = 'KEEP' THEN 'no client data: kept as it is'
+                       WHEN v_rule = 'NULL_OUT' THEN 'free text or names: emptied'
+                       WHEN v_rule = 'CODE' AND v_cat = 'PARTY' THEN 'party codes: replaced as OP replaced them'
+                       WHEN v_rule = 'CODE' AND v_cat = 'BANK_ACCOUNT' THEN 'bank-account codes: replaced as OP replaced them'
+                  END)) || CHR(10);
+      END LOOP;
+      RETURN v_out;
+   END choices;
+
+
+   -- A query, for SQL*Plus as SYS, that lists the values of a column: each with its
+   -- rows, the most frequent first (after the key, for a key/value column), the
+   -- first 200; of a LOB, the length and the start of the first 50. p_where: more
+   -- conditions, each line beginning '   AND '.
+   FUNCTION values_query(p_tab IN VARCHAR2, p_col IN VARCHAR2, p_dtype IN VARCHAR2,
+                         p_where IN VARCHAR2 DEFAULT NULL, p_key IN VARCHAR2 DEFAULT NULL) RETURN VARCHAR2 IS
+      v_c    VARCHAR2(200) := 't.' || LOWER(p_col);
+      v_k    VARCHAR2(200) := CASE WHEN p_key IS NOT NULL THEN 't.' || LOWER(p_key) || ', ' END;
+      v_from VARCHAR2(400) := '  FROM oppayments.' || LOWER(p_tab) || ' t' || CHR(10);
+      v_more VARCHAR2(32767) := CASE WHEN p_where IS NOT NULL THEN CHR(10) || p_where END;
+   BEGIN
+      IF is_lob(p_dtype) THEN
+         RETURN 'SELECT ' || v_k || 'DBMS_LOB.GETLENGTH(' || v_c || ') AS length,'
+             || ' DBMS_LOB.SUBSTR(' || v_c || ', 200, 1) AS start_of_value' || CHR(10)
+             || v_from
+             || ' WHERE DBMS_LOB.GETLENGTH(' || v_c || ') > 0' || v_more || CHR(10)
+             || ' FETCH FIRST 50 ROWS ONLY;';
+      ELSIF p_dtype = 'LONG' THEN
+         RETURN 'SELECT ' || v_k || v_c || CHR(10)
+             || v_from
+             || ' WHERE ' || v_c || ' IS NOT NULL' || v_more || CHR(10)
+             || '   AND ROWNUM <= 50;';
+      END IF;
+      RETURN 'SELECT ' || v_k || v_c || ', COUNT(*) AS n' || CHR(10)
+          || v_from
+          || ' WHERE ' || v_c || ' IS NOT NULL' || v_more || CHR(10)
+          || ' GROUP BY ' || v_k || v_c || CHR(10)
+          || ' ORDER BY ' || CASE WHEN p_key IS NOT NULL THEN '1, ' END || 'n DESC' || CHR(10)
+          || ' FETCH FIRST 200 ROWS ONLY;';
+   END values_query;
 
 
    -- =========================================================================
@@ -1195,11 +1313,34 @@ DECLARE
    PROCEDURE check_review_rule(i IN PLS_INTEGER) IS
       v_total NUMBER;
       v_bad   NUMBER;
+      v_rows  VARCHAR2(32767);
    BEGIN
       count_rows(i, '1 = 1', v_total, v_bad);
       IF v_bad > 0 THEN
          record('CONFIG', c_review, g_items(i).name, v_bad, NULL,
                 'holds values nobody decided on: give it a rule in the inventory');
+         v_rows := column_rows(g_items(i).tab, g_items(i).col, i);
+         add_fix(g_items(i).name,
+                 values_query(g_items(i).tab, g_items(i).col, g_items(i).dtype,
+                              CASE WHEN g_items(i).cond <> '1 = 1' THEN '   AND (' || g_items(i).cond || ')' END),
+                 CASE WHEN v_rows IS NOT NULL
+                      THEN '# A site row replaces every shipped row of its column: the other rows of' || CHR(10)
+                        || '# ' || LOWER(g_items(i).tab || '.' || g_items(i).col) || ' first, as they are. Then, in place of'
+                        || ' its REVIEW row,' || CHR(10)
+                        || '# keep one of the last lines (remove its #). Then run EPF again on this copy.' || CHR(10)
+                        || v_rows
+                      ELSE '# In place of the REVIEW row of ' || LOWER(g_items(i).tab || '.' || g_items(i).col)
+                        || ', keep one of these lines (remove its #).' || CHR(10)
+                        || '# Then run EPF again on this copy.' || CHR(10) END
+                 || choices(g_items(i).tab, g_items(i).col,
+                            CASE WHEN g_items(i).scoped THEN '[only-if: ' || opt(g_items(i).notes, 'only-if') || ']' END,
+                            -- Free text under a key is the key/value part's, whose keys are its own.
+                            CASE WHEN (is_lob(g_items(i).dtype) OR g_items(i).dtype = 'LONG') AND g_items(i).scoped
+                                 THEN 'KEEP,TECHNICAL'
+                                 WHEN is_lob(g_items(i).dtype) OR g_items(i).dtype = 'LONG'
+                                 THEN 'KEEP,TECHNICAL NULL_OUT,NONE'
+                                 WHEN g_items(i).scoped THEN 'KEEP,TECHNICAL CODE,PARTY CODE,BANK_ACCOUNT'
+                                 ELSE 'KEEP,TECHNICAL NULL_OUT,NONE CODE,PARTY CODE,BANK_ACCOUNT' END));
       ELSE
          record('CONFIG', c_pass, g_items(i).name, 0, 0, 'holds no value');
       END IF;
@@ -1309,6 +1450,15 @@ BEGIN
 
    -- Only this verification's results for the run.
    DELETE FROM anon_meta.epf_verify_result WHERE run_id = v_run;
+   BEGIN
+      EXECUTE IMMEDIATE 'DELETE FROM anon_meta.epf_verify_fix WHERE run_id = :1' USING v_run;
+   EXCEPTION
+      WHEN OTHERS THEN
+         IF fatal(SQLCODE) THEN
+            RAISE;
+         END IF;
+         v_fix_ok := FALSE;   -- an ANON_META of before 0.9.4
+   END;
    COMMIT;
 
    load_items;
@@ -1467,6 +1617,9 @@ BEGIN
       v_first PLS_INTEGER;
       v_bad   BOOLEAN;
       v_keys  VARCHAR2(1000);
+      v_list  VARCHAR2(4000);
+      v_nokey NUMBER;
+      v_rules VARCHAR2(200);
    BEGIN
       -- Columns with no rule, as run/results.sql lists them.
       FOR c IN (SELECT c.table_name tab, c.column_name col, c.data_type
@@ -1489,6 +1642,14 @@ BEGIN
                v_found := v_found + 1;
                record('COVERAGE', c_review, LOWER(c.tab || '.' || c.col), v_n, NULL,
                       'no inventory row: its values were not checked; classify it in the inventory');
+               add_fix(LOWER(c.tab || '.' || c.col), values_query(c.tab, c.col, c.data_type),
+                       '# ' || LOWER(c.tab || '.' || c.col) || ' is in no row of the inventory. Keep one of these lines'
+                       || ' (remove its #)' || CHR(10)
+                       || '# - KEEP when it holds no client data. Then run EPF again on this copy.' || CHR(10)
+                       || choices(c.tab, c.col, NULL,
+                                  CASE WHEN is_lob(c.data_type) OR c.data_type = 'LONG'
+                                       THEN 'KEEP,TECHNICAL NULL_OUT,NONE'
+                                       ELSE 'KEEP,TECHNICAL NULL_OUT,NONE CODE,PARTY CODE,BANK_ACCOUNT' END));
             END IF;
          EXCEPTION
             WHEN OTHERS THEN
@@ -1546,6 +1707,44 @@ BEGIN
                v_found := v_found + 1;
                record('COVERAGE', c_review, LOWER(g.tab || '.' || g.col) || ' [other ' || LOWER(v_key) || ']', v_n, NULL,
                       n(v_n) || ' value(s) under a ' || LOWER(v_key) || ' no inventory row names: ' || v_keys);
+               -- The keys in full, for the [only-if] of a new row; a row with no key has none.
+               EXECUTE IMMEDIATE
+                  'SELECT LISTAGG(k, '', '') WITHIN GROUP (ORDER BY k), MAX(nokey) FROM ('
+               || 'SELECT DISTINCT LOWER(TO_CHAR(t.' || v_key || ')) k, 0 nokey'
+               || '  FROM oppayments.' || g.tab || ' t WHERE ' || filled(v_first)
+               || '   AND CASE WHEN ' || v_any || ' THEN 1 ELSE 0 END = 0 AND t.' || v_key || ' IS NOT NULL'
+               || ' UNION ALL SELECT NULL, 1 FROM oppayments.' || g.tab || ' t WHERE ' || filled(v_first)
+               || '   AND t.' || v_key || ' IS NULL AND ROWNUM = 1'
+               || ' FETCH FIRST 60 ROWS ONLY)'
+                  INTO v_list, v_nokey;
+               -- The rules the column's rows give, KEEP first: free text under a key is the
+               -- key/value part's, whose keys are its own.
+               v_rules := 'KEEP,TECHNICAL';
+               FOR j IN 1 .. g_items.COUNT LOOP
+                  IF g_items(j).tab = g.tab AND g_items(j).col = g.col AND g_items(j).rule = 'CODE'
+                     AND g_items(j).cat IN ('PARTY', 'BANK_ACCOUNT')
+                     AND INSTR(' ' || v_rules || ' ', ' CODE,' || g_items(j).cat || ' ') = 0 THEN
+                     v_rules := v_rules || ' CODE,' || g_items(j).cat;
+                  END IF;
+               END LOOP;
+               add_fix(LOWER(g.tab || '.' || g.col) || ' [other ' || LOWER(v_key) || ']',
+                       values_query(g.tab, g.col, g_items(v_first).dtype,
+                                    '   AND CASE WHEN ' || REPLACE(v_any, ') OR (', ')' || CHR(10) || '              OR (')
+                                    || CHR(10) || '            THEN 1 ELSE 0 END = 0', v_key),
+                       '# A site row replaces every shipped row of its column: the rows of '
+                       || LOWER(g.tab || '.' || g.col) || ' first,' || CHR(10)
+                       || '# as they are. Then, for the other ' || LOWER(v_key) || ' values, keep one of the last lines'
+                       || ' (remove its #)' || CHR(10)
+                       || '# - KEEP when they hold no client data. Then run EPF again on this copy.' || CHR(10)
+                       || CASE WHEN INSTR(v_list, ',') > 0
+                               THEN '# To decide the ' || LOWER(v_key) || ' values apart, give each its own line.' || CHR(10) END
+                       || CASE WHEN v_nokey = 1
+                               THEN '# Rows with no ' || LOWER(v_key) || ' are left out: an [only-if] cannot name them'
+                                 || ' (the query shows them).' || CHR(10) END
+                       || column_rows(g.tab, g.col)
+                       || CASE WHEN v_list IS NOT NULL
+                               THEN choices(g.tab, g.col, '[only-if: ' || LOWER(v_key) || ' in (' || v_list || ')]', v_rules)
+                          END);
             END IF;
          EXCEPTION
             WHEN OTHERS THEN
@@ -1637,6 +1836,52 @@ BEGIN
       say('  Full detail:');
       say('    SELECT part, check_name, status, bad_rows, detail FROM anon_meta.epf_verify_result');
       say('     WHERE run_id = ' || v_run || ' AND status NOT IN (''PASS'', ''INFO'', ''SKIP'') ORDER BY part;');
+   END IF;
+   IF NOT v_fix_ok AND v_review > 0 THEN
+      say;
+      say('  The queries and lines that settle what was left for review could not be');
+      say('  kept: ANON_META has no epf_verify_fix (an EPF before 0.9.4). A run of EPF');
+      say('  0.9.4 or later on this copy creates it, and verifies again.');
+   END IF;
+   IF v_fixes > 0 THEN
+      say;
+      say('  To settle what was left for review, for each check: a query that lists');
+      say('  its values - run it as SYS; it shows client data, so keep what it');
+      say('  returns on the database''s machine - and the lines for the site');
+      say('  inventory: inventory_epf_custom.csv in the config folder, unless');
+      say('  EPF_CUSTOM_INVENTORY names another file. report.html shows them too.');
+      DECLARE
+         c       SYS_REFCURSOR;
+         v_check VARCHAR2(300);
+         v_query VARCHAR2(4000);
+         v_rows  VARCHAR2(4000);
+         PROCEDURE say_text(p_text IN VARCHAR2) IS
+         BEGIN
+            IF p_text IS NULL THEN
+               RETURN;
+            END IF;
+            FOR k IN 1 .. REGEXP_COUNT(p_text, CHR(10)) + 1 LOOP
+               IF REGEXP_SUBSTR(p_text, '[^' || CHR(10) || ']+', 1, k) IS NOT NULL THEN
+                  say('    ' || REGEXP_SUBSTR(p_text, '[^' || CHR(10) || ']+', 1, k));
+               END IF;
+            END LOOP;
+         END say_text;
+      BEGIN
+         OPEN c FOR 'SELECT check_name, query_text, rows_text FROM anon_meta.epf_verify_fix'
+                 || ' WHERE run_id = :1 ORDER BY seq' USING v_run;
+         LOOP
+            FETCH c INTO v_check, v_query, v_rows;
+            EXIT WHEN c%NOTFOUND;
+            say;
+            say('  ' || v_check);
+            IF v_query IS NOT NULL THEN
+               say_text(v_query);
+               say;
+            END IF;
+            say_text(v_rows);
+         END LOOP;
+         CLOSE c;
+      END;
    END IF;
    IF v_warned > 0 THEN
       say;

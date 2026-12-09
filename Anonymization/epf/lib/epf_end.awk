@@ -250,8 +250,9 @@ function show_done_end(   seconds, i, note, color) {
     if (VERDICT == "PASS") {
         wrapped("  Next     ", "keep this run folder with the copy: report.html, verify.txt and manifest.txt say what was done to it.", "")
     } else if (VERDICT == "REVIEW REQUIRED") {
-        wrapped("  Next     ", "decide on what was left for review and on the columns with no rule (report.html), and give each its rule in " \
-                               INVENTORY_TEXT " for the next copy - KEEP when it holds no client data. To verify this copy again: " VERIFY_CMD, "")
+        wrapped("  Next     ", "decide on what was left for review and on the columns with no rule: report.html gives, for each, a query that " \
+                               "lists its values and the lines for the site inventory - KEEP when it holds no client data. Then run EPF again " \
+                               "on this copy, a dry run first. To verify this copy again: " VERIFY_CMD, "")
     } else if (VERDICT == "INCOMPLETE") {
         wrapped("  Next     ", "to complete it, run again and answer Y for the bank details of the payments (" OPTION \
                                "bank y): the parts that depend on them are done again, the others are skipped.", "")

@@ -106,8 +106,41 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
       END LOOP;
    END add_cols;
 
+   -- 0.9.4: the NULL_OUT rows of the site inventory (source CUSTOM) with no
+   -- [only-if] (a field of a key/value table is the key/value part's) that
+   -- load_cols does not hold: a column of this site. [switch: PAYMENT_BANK_DETAILS]
+   -- follows the run's answer for the bank details, as those columns do. A site row
+   -- cannot take a column out of this part.
+   PROCEDURE add_site_cols IS
+      c      SYS_REFCURSOR;
+      v_tab  VARCHAR2(128);
+      v_col  VARCHAR2(128);
+      v_note VARCHAR2(4000);
+      v_dup  BOOLEAN;
+   BEGIN
+      OPEN c FOR 'SELECT UPPER(table_name), UPPER(column_name), notes FROM ' || c_meta_owner || '.epf_item'
+              || ' WHERE source = ''CUSTOM'' AND UPPER(rule) = ''NULL_OUT'' AND column_name <> ''*'' ORDER BY seq';
+      LOOP
+         FETCH c INTO v_tab, v_col, v_note;
+         EXIT WHEN c%NOTFOUND;
+         IF NOT REGEXP_LIKE(NVL(v_note, ' '), '\[\s*only-if\s*[:=]', 'i') AND LENGTH(v_tab) <= 30 AND LENGTH(v_col) <= 30 THEN
+            v_dup := FALSE;
+            FOR i IN 1 .. g_cols.COUNT LOOP
+               IF g_cols(i).tab = v_tab AND g_cols(i).col = v_col THEN
+                  v_dup := TRUE;
+               END IF;
+            END LOOP;
+            IF NOT v_dup THEN
+               add_cols(v_tab, v_col, REGEXP_LIKE(NVL(v_note, ' '), '\[\s*switch\s*[:=]\s*payment_bank_details\s*\]', 'i'));
+            END IF;
+         END IF;
+      END LOOP;
+      CLOSE c;
+   END add_site_cols;
+
    -- Mirrors the non-key NULL_OUT rows of config/inventory_epf.csv, grouped by
-   -- table and by whether they follow the PAYMENT_BANK_DETAILS switch.
+   -- table and by whether they follow the PAYMENT_BANK_DETAILS switch; then
+   -- (0.9.4) adds those of the site inventory it does not hold.
    PROCEDURE load_cols IS
    BEGIN
       g_cols := t_cols();
@@ -167,6 +200,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2d_nullout AS
       add_cols('REF_BANK_BRANCHE', 'DESCRIPTION,ADRESSE1,ADRESSE2,ADRESSE3,POSTAL_CODE,TOWN,CTRYSUBDVSN', FALSE);
       add_cols('REF_BANK_BRANCHE', 'CLEAR_CODE_BANK_ID', TRUE);
       add_cols('TRANSMISSION_CONTRACT', 'DESCRIPTION', FALSE);
+      add_site_cols;
    END load_cols;
 
    FUNCTION table_list RETURN VARCHAR2 IS

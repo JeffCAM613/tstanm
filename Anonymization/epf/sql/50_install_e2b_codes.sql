@@ -54,7 +54,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_codes AS
       tab       VARCHAR2(30),
       col       VARCHAR2(30),
       dom       VARCHAR2(20),
-      cond      VARCHAR2(200),
+      cond      VARCHAR2(4000),
       else_null BOOLEAN,
       present   BOOLEAN);
    TYPE t_entries IS TABLE OF t_entry;
@@ -93,7 +93,89 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_codes AS
       END IF;
    END add_entry;
 
-   -- Mirrors the PARTY and BANK_ACCOUNT CODE rows of config/inventory_epf.csv.
+   -- 0.9.4: the rows a site row covers, from its [only-if: <col> [not] in|like
+   -- (<v>, ...)], compared in capitals as the verification reads them: '1 = 1'
+   -- when it has none, NULL when it cannot be read.
+   FUNCTION site_cond(p_notes IN VARCHAR2) RETURN VARCHAR2 IS
+      c_if CONSTANT VARCHAR2(100) := '^([a-z][a-z0-9_$#]*)\s+(not\s+)?(in|like)\s*\((.*)\)$';
+      v_opt  VARCHAR2(4000) := TRIM(REGEXP_SUBSTR(p_notes, '\[\s*only-if\s*[:=]\s*([^]]*)\]', 1, 1, 'i', 1));
+      v_col  VARCHAR2(200);
+      v_like BOOLEAN;
+      v_list VARCHAR2(4000);
+      v_val  VARCHAR2(4000);
+      v_out  VARCHAR2(4000);
+      i      PLS_INTEGER := 1;
+   BEGIN
+      IF v_opt IS NULL THEN
+         RETURN '1 = 1';
+      ELSIF NOT REGEXP_LIKE(v_opt, c_if, 'i') THEN
+         RETURN NULL;
+      END IF;
+      v_col  := 'UPPER(t.' || UPPER(REGEXP_SUBSTR(v_opt, c_if, 1, 1, 'i', 1)) || ')';
+      v_like := UPPER(REGEXP_SUBSTR(v_opt, c_if, 1, 1, 'i', 3)) = 'LIKE';
+      v_list := REGEXP_SUBSTR(v_opt, c_if, 1, 1, 'i', 4);
+      LOOP
+         v_val := REGEXP_SUBSTR(v_list, '[^,]+', 1, i);
+         EXIT WHEN v_val IS NULL;
+         i := i + 1;
+         v_val := '''' || REPLACE(UPPER(TRIM(v_val)), '''', '''''') || '''';
+         v_out := v_out || CASE WHEN v_out IS NOT NULL THEN CASE WHEN v_like THEN ' OR ' ELSE ', ' END END
+               || CASE WHEN v_like THEN v_col || ' LIKE ' END || v_val;
+      END LOOP;
+      IF v_out IS NULL THEN
+         RETURN NULL;
+      END IF;
+      RETURN CASE WHEN REGEXP_SUBSTR(v_opt, c_if, 1, 1, 'i', 2) IS NOT NULL THEN 'NOT ' END
+          || CASE WHEN v_like THEN '(' || v_out || ')' ELSE v_col || ' IN (' || v_out || ')' END;
+   END site_cond;
+
+   -- A condition as written, to compare two: case, LOWER and UPPER, brackets and
+   -- spaces aside.
+   FUNCTION cond_key(p_cond IN VARCHAR2) RETURN VARCHAR2 IS
+   BEGIN
+      RETURN REGEXP_REPLACE(REGEXP_REPLACE(UPPER(p_cond), '(LOWER|UPPER)\(', ''), '[() ]', '');
+   END cond_key;
+
+   -- 0.9.4: the party and account CODE rows of the site inventory (source CUSTOM)
+   -- that no entry of load_entries holds: a column of this site, or a key of one of
+   -- those columns that their rows do not name ([only-if]). A site row that repeats
+   -- one of those adds nothing; nor does one whose [only-if] cannot be read (the
+   -- verification says so). A site row cannot take a column out of this part.
+   PROCEDURE add_site_entries IS
+      c      SYS_REFCURSOR;
+      v_tab  VARCHAR2(128);
+      v_col  VARCHAR2(128);
+      v_dom  VARCHAR2(30);
+      v_note VARCHAR2(4000);
+      v_cond VARCHAR2(4000);
+      v_dup  BOOLEAN;
+   BEGIN
+      OPEN c FOR 'SELECT UPPER(table_name), UPPER(column_name), UPPER(category), notes FROM '
+              || c_meta_owner || '.epf_item WHERE source = ''CUSTOM'' AND UPPER(rule) = ''CODE'''
+              || ' AND UPPER(category) IN (''PARTY'', ''BANK_ACCOUNT'') AND column_name <> ''*'' ORDER BY seq';
+      LOOP
+         FETCH c INTO v_tab, v_col, v_dom, v_note;
+         EXIT WHEN c%NOTFOUND;
+         v_cond := site_cond(v_note);
+         IF v_cond IS NOT NULL AND LENGTH(v_tab) <= 30 AND LENGTH(v_col) <= 30 THEN
+            v_dup := FALSE;
+            FOR i IN 1 .. g_entries.COUNT LOOP
+               IF g_entries(i).tab = v_tab AND g_entries(i).col = v_col AND g_entries(i).dom = v_dom
+                  AND cond_key(g_entries(i).cond) = cond_key(v_cond) THEN
+                  v_dup := TRUE;
+               END IF;
+            END LOOP;
+            IF NOT v_dup THEN
+               add_entry(v_tab, v_col, v_dom, v_cond,
+                         REGEXP_LIKE(NVL(v_note, ' '), '\[\s*else\s*[:=]\s*null_out\s*\]', 'i'));
+            END IF;
+         END IF;
+      END LOOP;
+      CLOSE c;
+   END add_site_entries;
+
+   -- Mirrors the PARTY and BANK_ACCOUNT CODE rows of config/inventory_epf.csv,
+   -- then (0.9.4) adds those of the site inventory it does not hold.
    -- Tables or columns absent on a database (e.g. SECURED_DATA) are skipped.
    PROCEDURE load_entries IS
    BEGIN
@@ -139,6 +221,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2b_codes AS
       add_entry('TRANSMISSION_CONTRACT', 'ENTITY_BANK_CODE', 'PARTY');
       add_entry('TRANSMISSION_CONTRACT', 'ENTITY_ACCOUNT_CODE', 'BANK_ACCOUNT');
       add_entry('TRANSMISSION_BANK_PARAM', 'BANK_CODE', 'PARTY');
+      add_site_entries;
    END load_entries;
 
    PROCEDURE log_step(

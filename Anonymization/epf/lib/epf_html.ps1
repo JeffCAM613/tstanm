@@ -205,6 +205,9 @@ function Write-HtmlReport {
     $exitCode = [string]$m['exit_code']
     $run = [string]$m['run']
     $verifyCmd = [string]$m['verify_command']
+    # The site inventory, in config\: where a rule of this site goes.
+    $siteText = 'config\inventory_epf_custom.csv'
+    if ([string]$m['epf_custom_inventory'] -ne '') { $siteText = 'config\' + [string]$m['epf_custom_inventory'] }
     $kind = 'run'
     if ($dry) { $kind = 'dry run' }
     $when = ''
@@ -408,6 +411,25 @@ function Write-HtmlReport {
         $cards.Add((Get-HtmlCard 'Columns with no rule' ('<div>' + (ConvertTo-HtmlText $text) + '</div>' + $inner)))
     }
 
+    # How to settle what the verification left for review (0.9.4): for each
+    # check, a query that lists its values and the lines of the site inventory.
+    if (-not $dry -and $r.Fixes.Count -gt 0) {
+        $inner = New-Object System.Text.StringBuilder
+        $null = $inner.Append('<div>' + (ConvertTo-HtmlText ('Settling them is your call, once you have looked at the values: a KEEP row when they hold no client data, ' +
+                              'a CODE row when they are party or account codes, replaced as OP replaced them. For each check below:')) + '</div>' +
+                              '<ul class="plain"><li>' + (ConvertTo-HtmlText 'Run its query as SYS on the database''s machine. It shows client data: keep what it returns there.') + '</li>' +
+                              '<li>Put its lines in <code>' + (ConvertTo-HtmlText $siteText) + '</code>' + (ConvertTo-HtmlText (' (create the file if there is none), and remove the # of the ' +
+                              'line you choose. A site row replaces every shipped row of its column: the lines repeat those that stay.')) + '</li>' +
+                              '<li>Run EPF again on this copy, a dry run first: <code>' + $launcher + ' ' + $option + 'dryrun</code>, then <code>' + $launcher + '</code>. ' +
+                              (ConvertTo-HtmlText 'It does again the parts the new rows change, and verifies again.') + '</li></ul>')
+        foreach ($fx in $r.Fixes) {
+            $null = $inner.Append('<h3><code>' + (ConvertTo-HtmlText $fx.Check) + '</code></h3>')
+            if ($fx.Query -ne '') { $null = $inner.Append('<div class="q"><button type="button">Copy</button><pre>' + (ConvertTo-HtmlText $fx.Query) + '</pre></div>') }
+            if ($fx.Rows -ne '') { $null = $inner.Append('<div class="q"><button type="button">Copy</button><pre>' + (ConvertTo-HtmlText $fx.Rows) + '</pre></div>') }
+        }
+        $cards.Add((Get-HtmlCard 'To settle what was left for review' $inner.ToString()))
+    }
+
     # The checks.
     if ($r.Checks.Count -gt 0) {
         $li = New-Object System.Text.StringBuilder
@@ -501,8 +523,13 @@ function Write-HtmlReport {
     } elseif ($verdict -ceq 'PASS') {
         $next += 'Keep this folder with the copy: report.html, verify.txt and manifest.txt say what was done to it.'
     } elseif ($verdict -ceq 'REVIEW REQUIRED') {
-        $next += ('Decide on what was left for review and on the columns with no rule (above), and give each its rule in ' + $inventoryText +
-                  ' for the next copy: KEEP when it holds no client data.')
+        if ($r.Fixes.Count -gt 0) {
+            $next += ('If your assessment says so, settle what was left for review: the card above gives, for each check, ' +
+                      'a query that lists its values and the lines for <code>' + (ConvertTo-HtmlText $siteText) + '</code>. Then run EPF again on this copy.')
+        } else {
+            $next += ('Decide on what was left for review and on the columns with no rule (above), and give each its rule in <code>' +
+                      (ConvertTo-HtmlText $siteText) + '</code>: KEEP when it holds no client data. Then run EPF again on this copy.')
+        }
         if ($verifyCmd -ne '') { $next += ('To verify this copy again: <code>' + (ConvertTo-HtmlText $verifyCmd) + '</code>') }
         $next += 'Keep this folder with the copy: report.html, verify.txt and manifest.txt say what was done to it.'
     } elseif ($verdict -ceq 'INCOMPLETE') {
