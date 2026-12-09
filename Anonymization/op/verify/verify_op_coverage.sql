@@ -3,8 +3,7 @@
 -- ============================================================================
 -- Proves that the anonymization actually removed what it was supposed to.
 --
---   sqlplus op/<password>@<TNS>      @verify/verify_op_coverage.sql
---   sqlplus sys/<password>@<TNS> as sysdba @verify/verify_op_coverage.sql
+--   sqlplus sys@<TNS> as sysdba @verify/verify_op_coverage.sql
 --
 -- Results are also written to anon_meta.verify_result:
 --   SELECT * FROM anon_meta.verify_result WHERE status NOT IN ('PASS', 'INFO');

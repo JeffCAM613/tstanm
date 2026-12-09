@@ -6,8 +6,9 @@
 -- there are no hardcoded table or column names outside the three core tables
 -- the identities are read from (tiers, compte_banque, structure).
 --
--- Run as OP. The package is owned by OP so that it can modify OP tables under
--- definer rights without needing privileges granted through a role.
+-- Run as SYS (the wrapper's worker session). The package is owned by OP, so
+-- that it modifies OP tables under definer rights - with OP's own privileges,
+-- not ones granted through a role - whoever calls it.
 --
 -- ----------------------------------------------------------------------------
 -- IDENTITIES ARE TYPED
@@ -69,7 +70,7 @@ CREATE OR REPLACE PACKAGE op.anon_engine AS
 
    -- The version of the tool. Recorded with every run (anon_run.tool_version)
    -- and shown on its screen and in its report.
-   c_version CONSTANT VARCHAR2(10) := '0.5.1';
+   c_version CONSTANT VARCHAR2(10) := '0.5.2';
 
    -- Prefixes for generated identifiers, one per category. X_ is a party
    -- whose category the data cannot establish.

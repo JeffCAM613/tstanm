@@ -15,9 +15,9 @@ Read-only, safe to run against an anonymized copy, and referenced from the guide
 | `analyze_flag_impact.sql` | *If I turn a category off, which columns stop being anonymized? Does a column hold the other domain?* Measures it per column, against the identities of the latest plan (a dry run is enough). Writes `op/logs/flag_impact.md`. | Minutes |
 | `scan_for_leaks.sql` | *Is the inventory itself complete?* Ignores the inventory and scans every character column in OP, whatever its width, for surviving original identifiers. | **Roughly a full run** — it reads the whole schema |
 
+Run them as SYS, the run's own login: `sqlplus sys@<database> as sysdba @tools/<script>.sql`.
 `analyze_flag_impact.sql` and `scan_for_leaks.sql` keep their results in tables they create in
-`anon_meta`, so the account running them needs to be able to create tables there: run them as SYS
-if OP cannot.
+`anon_meta`.
 
 ### Two things to know before sharing their output
 

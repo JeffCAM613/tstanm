@@ -4,10 +4,10 @@
 -- The engine enables the triggers of OP again on every way out of a run - a
 -- failure and a stop included - but not when its own session is lost (the
 -- connection broken, the window closed). Sent by the wrapper
--- (run_op_anonymization.bat or .sh) to its monitor session (as OP) when that
--- happens; can be run by hand from any session as OP:
+-- (run_op_anonymization.bat or .sh) to its monitor session (as SYS) when that
+-- happens; can be run by hand as SYS, from any host that reaches the database:
 --
---   sqlplus op/<password>@<database> @op/sql/run/recover.sql <run id>
+--   sqlplus sys@<database> as sysdba @op/sql/run/recover.sql <run id>
 --
 -- It changes nothing while the run's session is still in the database: a
 -- lost connection does not stop a call that is under way, and the run then

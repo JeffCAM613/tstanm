@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Generate op/logs/coverage.md from the loaded inventory
 -- ============================================================================
---   sqlplus op/<password>@<TNS> @tools/generate_coverage_doc.sql
+--   sqlplus sys@<TNS> as sysdba @tools/generate_coverage_doc.sql
 --
 -- Run from the Anonymization folder - the output path is relative.
 --
@@ -224,7 +224,7 @@ BEGIN
    w('---');
    w;
    w('_Regenerate after changing any inventory CSV:_');
-   w('`sqlplus op/<password>@<TNS> @tools/generate_coverage_doc.sql`');
+   w('`sqlplus sys@<TNS> as sysdba @tools/generate_coverage_doc.sql`');
 END;
 /
 

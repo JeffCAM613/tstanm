@@ -6,7 +6,7 @@
 -- counts and names of tables and columns only - never an identifier. The
 -- times of the day are the database's.
 --
---   sqlplus op/<password>@<database> @op/sql/run/status.sql [run id]
+--   sqlplus sys@<database> as sysdba @op/sql/run/status.sql [run id]
 --
 -- Without a run id: the latest run. Run it again to see it move.
 -- ============================================================================
@@ -110,12 +110,12 @@ BEGIN
          say('Verdict', 'RUNNING in the records; this login cannot see the sessions, so it cannot say if it is alive.');
       ELSIF NOT v_seen THEN
          say('Verdict', 'RUNNING in the records, but its session is gone: the run is NOT working.');
-         say('', 'Run op/sql/run/recover.sql ' || v_run || ' as OP: it ends the run and enables the triggers of OP again.');
+         say('', 'Run op/sql/run/recover.sql ' || v_run || ' as SYS: it ends the run and enables the triggers of OP again.');
       ELSIF v_state = 'ACTIVE' THEN
          say('Verdict', 'RUNNING and alive: its session is working.');
       ELSE
          say('Verdict', 'RUNNING, its session is connected but idle now: between two steps, or the wrapper waits for YES.');
-         say('', 'If the wrapper window was closed, run op/sql/run/recover.sql ' || v_run || ' as OP.');
+         say('', 'If the wrapper window was closed, run op/sql/run/recover.sql ' || v_run || ' as SYS.');
       END IF;
    ELSIF r.status = 'COMPLETED' THEN
       say('Verdict', 'COMPLETED: the run ended normally.');

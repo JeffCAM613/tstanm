@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Schema-wide leak scan - is the INVENTORY complete?
 -- ============================================================================
---   sqlplus op/<password>@<TNS> @tools/scan_for_leaks.sql
+--   sqlplus sys@<TNS> as sysdba @tools/scan_for_leaks.sql
 --
 -- Run from the Anonymization folder. Read-only. Run AFTER anonymizing.
 --

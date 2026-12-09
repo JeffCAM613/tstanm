@@ -2,7 +2,7 @@
 -- run/poll - One look at a run while it works (read-only)
 -- ============================================================================
 -- Sent by the wrapper (run_op_anonymization.bat or .sh) to its monitor
--- session (as OP) about every two seconds while the worker session runs: what
+-- session (as SYS) about every two seconds while the worker session runs: what
 -- the run has logged since the last look, where it is now, and the progress
 -- of a long statement.
 --

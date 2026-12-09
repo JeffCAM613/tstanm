@@ -4,8 +4,9 @@
 # ============================================================================
 # Purpose : Implementation of run_op_anonymization.sh. Reads the command
 #           line and config/anonymization.ini, asks for what they leave
-#           blank, gets ready by itself (sqlplus, the database as SYS and as
-#           OP, the ANON_META schema, the engine, the inventory), then runs
+#           blank, gets ready by itself (sqlplus, the database as SYS - the
+#           only login it needs -, the ANON_META schema, the engine, the
+#           inventory), then runs
 #           the anonymization - or its dry run - in one sqlplus session while
 #           a second one watches it, verifies a run, and leaves a folder with
 #           the run's report (report.html), its output and its figures. The
@@ -269,11 +270,13 @@ Options
   --no-color   no colours on the screen
   --help       this text
 
-Passwords
-  Asked for, not shown, when the configuration file leaves them blank.
-  Without questions (--auto) they come from the environment -
-  ANON_SYS_PASSWORD and ANON_OP_PASSWORD - or from the configuration file.
-  They reach sqlplus on its input only.
+Login
+  As SYS, with its password - the only one the run needs: asked for, not
+  shown, when the configuration file leaves it blank; without questions
+  (--auto), ANON_SYS_PASSWORD in the environment or SYS_PASSWORD in the
+  configuration file. It reaches sqlplus on its input only. The database is
+  the one of OP: for a container database, the alias of its pluggable
+  database.
 
 Every run, dry runs included, leaves a folder in op/logs:
   report.html    the result, the figures, the checks; opened at the end
@@ -680,7 +683,7 @@ check_sqlplus() {
 
 # The CONNECT line written on the input of a session. The password is quoted,
 # so that one with @ or / is not read as part of the connect string.
-connect_line() {   # VAR SYS|OP
+connect_line() {   # VAR SYS
     local _line="CONNECT ${L_USER[$2]}/\"${L_SECRET[$2]}\"@$L_TNS"
     (( L_SYSDBA[$2] )) && _line+=' AS SYSDBA'
     printf -v "$1" '%s' "$_line"
@@ -742,12 +745,12 @@ session_read() {   # SESSION [end]
 
 session_alive() { kill -0 "${S_PID[$1]}" 2> /dev/null; }
 
-# A sqlplus session connected as $1 (SYS or OP), in SESSION. Only the CONNECT
+# A sqlplus session connected as $1 (SYS), in SESSION. Only the CONNECT
 # line goes first, with a marker after it: sqlplus prints the marker once the
 # CONNECT has finished, whether it succeeded or not. S_OK says whether it is
 # connected; S_ERROR the ORA- or SP2- line of a CONNECT that failed; OUT
 # holds every line it printed.
-session_open() {   # SYS|OP NAME
+session_open() {   # SYS NAME
     local i line deadline at_end=''
     local -a _so_lines=()
     session_start "$2"
@@ -945,7 +948,7 @@ receive_late_answer() {   # SESSION
 # One script in a session of its own: connect, run, EXIT. Sets SCRIPT_EXIT
 # (1 when the session could not connect), SCRIPT_ERROR, and OUT: every line
 # it printed. $3 as for session_command.
-sql_script() {   # SYS|OP NAME ON_WAIT COMMANDS...
+sql_script() {   # SYS NAME ON_WAIT COMMANDS...
     local on_wait=$3 i fd next at_end='' waiting
     local -a _ss_lines=()
     session_open "$1" "$2"
@@ -998,20 +1001,25 @@ sql_script() {   # SYS|OP NAME ON_WAIT COMMANDS...
     OUT=("${_ss_lines[@]}")
 }
 
-# Connects as $1 and says what to (ANON_SESSION of run/session.sql): TEST_OK,
-# TEST_DATABASE and TEST_VERSION, or TEST_ERROR.
-test_login() {   # SYS|OP
-    local cmd line re='^ANON_SESSION[|]([^|]*)[|]([^|]*)[|]([^|]*)[|]([^|]*)[|](.*)$'
+# Connects as $1 and says what to (ANON_SESSION and ANON_OWNER of
+# run/session.sql): TEST_OK, TEST_DATABASE, TEST_CONTAINER, TEST_VERSION and
+# TEST_OWNER (1 when the OP schema is there, 0 when not, empty when unknown),
+# or TEST_ERROR.
+test_login() {   # SYS
+    local cmd line re='^ANON_SESSION[|]([^|]*)[|]([^|]*)[|]([^|]*)[|]([^|]*)[|](.*)$' re_owner='^ANON_OWNER[|]([0-9]+)$'
     script_line cmd "$RUN_SQL_DIR/session.sql"
     sql_script "$1" "test ${L_USER[$1]}" '' "$cmd"
+    TEST_OK=0
+    TEST_OWNER=''
     for line in "${OUT[@]}"; do
         if [[ $line =~ $re ]]; then
             TEST_OK=1
-            TEST_DATABASE=${BASH_REMATCH[2]}; TEST_VERSION=${BASH_REMATCH[4]}; TEST_ERROR=''
-            return
+            TEST_DATABASE=${BASH_REMATCH[2]}; TEST_CONTAINER=${BASH_REMATCH[3]}; TEST_VERSION=${BASH_REMATCH[4]}; TEST_ERROR=''
+        elif [[ $line =~ $re_owner ]]; then
+            TEST_OWNER=${BASH_REMATCH[1]}
         fi
     done
-    TEST_OK=0
+    (( TEST_OK )) && return
     TEST_ERROR=$SCRIPT_ERROR
     if [ -z "$TEST_ERROR" ]; then
         for line in "${OUT[@]}"; do
@@ -1148,7 +1156,7 @@ request_stop() {
     fi
     write_out ' Ctrl+C: the run stops after the table, column or batch it works on, then enables the triggers of OP again.' Yellow
     if (( MONITOR < 0 )); then
-        write_out " The monitor session is not available: run op/sql/run/stop.sql $RUN_ID as OP to stop it." Yellow
+        write_out " The monitor session is not available: run op/sql/run/stop.sql $RUN_ID as SYS to stop it." Yellow
         return
     fi
     script_line cmd "$RUN_SQL_DIR/stop.sql" "$RUN_ID"
@@ -1187,7 +1195,7 @@ update_live_view() {   # [RUN|VERIFY]
                 RUN_LIVE=0
                 fmt_clock clock $((NOW - S_AWAIT_SINCE[MONITOR]))
                 write_out " The live view stops: the database has not answered for $clock. The run goes on." Yellow
-                write_out " To look at the run from another window: sqlplus op@$RUN_TNS @op/sql/run/status.sql $RUN_ID" Yellow
+                write_out " To look at the run from another window: sqlplus sys@$RUN_TNS as sysdba @op/sql/run/status.sql $RUN_ID" Yellow
             fi
             show_flow_status none
             return
@@ -1205,7 +1213,7 @@ update_live_view() {   # [RUN|VERIFY]
             if (( ! RUN_PAUSE_NOTED )); then
                 RUN_PAUSE_NOTED=1
                 write_out " The live view pauses: the database did not answer within $POLL_TIMEOUT_S s (it is busy). The run goes on, and the live view with it once the database answers." Yellow
-                write_out " To look at the run from another window: sqlplus op@$RUN_TNS @op/sql/run/status.sql $RUN_ID" Yellow
+                write_out " To look at the run from another window: sqlplus sys@$RUN_TNS as sysdba @op/sql/run/status.sql $RUN_ID" Yellow
             fi
             P_HAS_PROGRESS=0
             show_flow_status none
@@ -1306,15 +1314,15 @@ get_settings() {
     SET=()
     for key in "${!FILE_SETTINGS[@]}"; do SET[$key]=${FILE_SETTINGS[$key]}; done
     [ -n "${ANON_SYS_PASSWORD:-}" ] && SET[SYS_PASSWORD]=$ANON_SYS_PASSWORD
-    [ -n "${ANON_OP_PASSWORD:-}" ] && SET[OP_PASSWORD]=$ANON_OP_PASSWORD
-    # Read once: no process this tool starts is given them.
+    # Read once: no process this tool starts is given it. The run needs no OP
+    # password: the OP_PASSWORD of an older file or environment is not used.
     unset ANON_SYS_PASSWORD ANON_OP_PASSWORD
+    unset 'SET[OP_PASSWORD]'
 
     # Missing without questions: what cannot be defaulted stops the run.
     if (( ! interactive )); then
         for r in 'ORACLE_SID|the database (its alias in tnsnames.ora, or host:port/service)' \
-                 'SYS_PASSWORD|the SYS password (or ANON_SYS_PASSWORD in the environment)' \
-                 'OP_PASSWORD|the OP password (or ANON_OP_PASSWORD in the environment)'; do
+                 'SYS_PASSWORD|the SYS password (or ANON_SYS_PASSWORD in the environment)'; do
             if ! test_given "${r%%|*}"; then
                 exit_tool $EXIT_ERROR "${r%%|*} is not set: ${r#*|}. --auto asks nothing: set it in config/anonymization.ini."
             fi
@@ -1326,11 +1334,11 @@ get_settings() {
         read_answer 'Database (its alias in tnsnames.ora, or host:port/service)'
         SET[ORACLE_SID]=$ANSWER
     fi
-    if ! test_given SYS_PASSWORD || ! test_given OP_PASSWORD; then
-        write_ask 'Passwords'
+    if ! test_given SYS_PASSWORD; then
+        write_ask 'Password'
         write_out '   Sent to sqlplus on its input: never on a command line, never written down.'
-        if ! test_given SYS_PASSWORD; then read_password 'SYS password'; SECRET[SYS]=$PASSWORD; fi
-        if ! test_given OP_PASSWORD; then read_password 'OP password'; SECRET[OP]=$PASSWORD; fi
+        read_password 'SYS password'
+        SECRET[SYS]=$PASSWORD
         PASSWORD=''
     fi
     # The tablespaces are never asked: those left blank are OP's, found once
@@ -1441,41 +1449,45 @@ get_settings() {
     fi
 }
 
-# Connects as SYS and as OP, before anything else: a wrong alias or password
-# is a line here, not an error later. A password refused at a question is
-# asked again (three times at most).
+# Connects as SYS - the only login of the run - before anything else: a wrong
+# alias or password is a line here, not an error later. A password refused at
+# a question is asked again (three times at most). The database must hold OP:
+# the root of a container, or another database, is refused here.
 connect_database() {   # INTERACTIVE
-    local interactive=$1 tns=${SET[ORACLE_SID]} who attempt refused hint line
+    local interactive=$1 tns=${SET[ORACLE_SID]} attempt refused hint line
     L_TNS=$tns
-    for who in SYS OP; do
-        L_USER[$who]=${who,,}
-        L_SYSDBA[$who]=0
-        [ "$who" = SYS ] && L_SYSDBA[$who]=1
-        if [ -n "${SECRET[$who]+x}" ]; then L_SECRET[$who]=${SECRET[$who]}; else L_SECRET[$who]=${SET[${who}_PASSWORD]}; fi
-        attempt=0
-        while :; do
-            attempt=$((attempt + 1))
-            show_status "   Database           connecting as $who to $tns"
-            test_login "$who"
-            if (( TEST_OK )); then
-                if [ "$who" = SYS ]; then SYS_VERSION=$TEST_VERSION; SYS_DATABASE=$TEST_DATABASE; fi
-                break
-            fi
-            refused=0
-            [[ $TEST_ERROR =~ ORA-01017|ORA-01005 ]] && refused=1
-            printf -v line '   %-19sthe connection as %s to %s failed: %s' Database "$who" "$tns" "$TEST_ERROR"
-            write_out "$line" Red
-            if (( refused && interactive && attempt < 3 )); then
-                read_password "$who password (again)"
-                L_SECRET[$who]=$PASSWORD
-                PASSWORD=''
-                continue
-            fi
-            hint='Check the database alias (ORACLE_SID in config/anonymization.ini) and that the database is open.'
-            (( refused )) && hint="Check the $who password."
-            exit_tool $EXIT_ERROR "$hint Nothing was changed."
-        done
+    L_USER[SYS]=sys
+    L_SYSDBA[SYS]=1
+    if [ -n "${SECRET[SYS]+x}" ]; then L_SECRET[SYS]=${SECRET[SYS]}; else L_SECRET[SYS]=${SET[SYS_PASSWORD]:-}; fi
+    attempt=0
+    while :; do
+        attempt=$((attempt + 1))
+        show_status "   Database           connecting as SYS to $tns"
+        test_login SYS
+        if (( TEST_OK )); then
+            SYS_VERSION=$TEST_VERSION; SYS_DATABASE=$TEST_DATABASE
+            break
+        fi
+        refused=0
+        [[ $TEST_ERROR =~ ORA-01017|ORA-01005 ]] && refused=1
+        printf -v line '   %-19sthe connection as SYS to %s failed: %s' Database "$tns" "$TEST_ERROR"
+        write_out "$line" Red
+        if (( refused && interactive && attempt < 3 )); then
+            read_password 'SYS password (again)'
+            L_SECRET[SYS]=$PASSWORD
+            PASSWORD=''
+            continue
+        fi
+        hint='Check the database alias (ORACLE_SID in config/anonymization.ini) and that the database is open.'
+        (( refused )) && hint='Check the SYS password.'
+        exit_tool $EXIT_ERROR "$hint Nothing was changed."
     done
+    if [ "$TEST_CONTAINER" = 'CDB$ROOT' ]; then
+        exit_tool $EXIT_ERROR "$tns is the root of a container database: give the alias (or host:port/service) of its pluggable database that holds OP. Nothing was changed."
+    fi
+    if [ "$TEST_OWNER" = 0 ]; then
+        exit_tool $EXIT_ERROR "There is no OP schema on $tns: give the alias (or host:port/service) of the database that holds OP. Nothing was changed."
+    fi
 }
 
 # The tablespaces of ANON_META that config/anonymization.ini leaves blank:
@@ -1556,7 +1568,7 @@ invoke_main() {
         (( CLI_AUTO )) && exit_tool $EXIT_ERROR "--auto needs config/anonymization.ini, and there is none: $CONFIG_FILE"
         config_text='none (config/anonymization.ini): every value is asked for'
     fi
-    if [ -n "${ANON_SYS_PASSWORD:-}" ] || [ -n "${ANON_OP_PASSWORD:-}" ]; then config_text+='; passwords from the environment'; fi
+    [ -n "${ANON_SYS_PASSWORD:-}" ] && config_text+='; the SYS password from the environment'
     write_kv Configuration "$config_text"
     get_settings
     invoke_run
@@ -1569,7 +1581,7 @@ invoke_run() {
     connect_database $((! CLI_AUTO))
     oracle=$SYS_VERSION
     [[ $oracle =~ ^([0-9]+[.][0-9]+) ]] && oracle=${BASH_REMATCH[1]}
-    write_kv Database "$tns: connected as SYS and as OP (Oracle $oracle)"
+    write_kv Database "$tns: connected as SYS (Oracle $oracle)"
     new_run_state "$TOOL_VERSION" "$CLI_DRYRUN" "$tns" "$SYS_DATABASE"
 
     # ANON_META, created or brought up to date (as SYS), on OP's tablespaces
@@ -1610,11 +1622,12 @@ invoke_run() {
     write_kv Metadata "ANON_META on $text: $what ($clock)"
     (( STOP_ASKED )) && exit_tool $EXIT_STOPPED 'Stopped before the run began. Nothing in OP was changed.'
 
-    # The worker session (as OP): the engine, the inventory, then the run.
+    # The worker session (as SYS): the engine, the inventory, then the run. The
+    # engine is OP's package and works with OP's rights.
     now
     STEP_STARTED=$NOW
-    session_open OP worker
-    (( S_OK[SESSION] )) || exit_tool $EXIT_ERROR "The worker session did not connect as OP: ${S_ERROR[SESSION]}"
+    session_open SYS worker
+    (( S_OK[SESSION] )) || exit_tool $EXIT_ERROR "The worker session did not connect as SYS: ${S_ERROR[SESSION]}"
     WORKER=$SESSION
     script_line cmd "$SQL_DIR/30_install_engine.sql"
     script_line cmd2 "$RUN_SQL_DIR/engine.sql"
@@ -1743,7 +1756,7 @@ invoke_run() {
     format_folder shown "$RUN_FOLDER"
     write_out " Run $label   $shown"
 
-    session_open OP monitor
+    session_open SYS monitor
     if (( S_OK[SESSION] )); then
         MONITOR=$SESSION
     else
@@ -1768,7 +1781,7 @@ invoke_run() {
             write_out " The figures of the run could not be read: $OUT_ERROR" Yellow
         fi
     else
-        sql_script OP results '' "$cmd"
+        sql_script SYS results '' "$cmd"
         results=("${OUT[@]}")
     fi
     session_close "$MONITOR"
@@ -1997,12 +2010,12 @@ repair_run() {   # STATUS
     local byhand="op/sql/run/recover.sql $RUN_ID" cmd line what re='^ANON_RECOVER[|]ENDED[|]([0-9]+)[|]([0-9]+)[|]'
     RUN_STATUS=$1
     if (( MONITOR < 0 || RUN_ID == 0 )) || (( S_ENDED[MONITOR] )); then
-        write_out " The run could not be checked. Once it has ended, run $byhand as OP: it enables the triggers of OP again if needed." Red
+        write_out " The run could not be checked. Once it has ended, run $byhand as SYS: it enables the triggers of OP again if needed." Red
         return
     fi
     script_line cmd "$RUN_SQL_DIR/recover.sql" "$RUN_ID"
     if ! session_command "$MONITOR" 300 '' "$cmd"; then
-        write_out " The run could not be checked: $OUT_ERROR Once it has ended, run $byhand as OP." Red
+        write_out " The run could not be checked: $OUT_ERROR Once it has ended, run $byhand as SYS." Red
         return
     fi
     for line in "${OUT[@]}"; do
@@ -2023,7 +2036,7 @@ invoke_verification() {
     start_flow_step VERIFY
     RUN_VERIFYING=1
     script_line cmd "$VERIFY_SQL"
-    sql_script OP verifier 'update_live_view VERIFY' "$cmd"
+    sql_script SYS verifier 'update_live_view VERIFY' "$cmd"
     VERIFY_CODE=$SCRIPT_EXIT
     VERIFY_LINES=("${OUT[@]}")
     RUN_VERIFYING=0

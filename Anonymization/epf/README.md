@@ -23,7 +23,8 @@ leave the same files. What it covers is listed in `config/inventory_epf.csv`.
 
 EPF has its own file, `config/anonymization_epf.ini`. Copy it from
 `config/anonymization_epf.template.ini`. OP's `anonymization.ini` is not read. Without the file,
-the run asks for the database and the SYS password. The keys are:
+the run asks for the database and the SYS password; with `--auto` they come from `--sid` and
+`ANON_SYS_PASSWORD`, and the bank choice from `--bank`. The keys are:
 
 - `ORACLE_SID`: the database of OP and OPPAYMENTS, as for OP (its alias in `tnsnames.ora`, or
   `host:port/service`; for a container database, the pluggable database's);
@@ -46,6 +47,13 @@ bash epf/run_epf_anonymization.sh --dryrun     # what a run would change; change
 bash epf/run_epf_anonymization.sh              # the run: checks, shows, asks for YES
 bash epf/run_epf_anonymization.sh --cleanup    # when done with the copy: takes the tool out of OPPAYMENTS
 bash epf/run_epf_anonymization.sh --help       # every option
+```
+
+Without questions, with or without the file (the password is typed once, not shown):
+
+```
+read -rsp 'SYS password: ' ANON_SYS_PASSWORD; echo; export ANON_SYS_PASSWORD
+bash epf/run_epf_anonymization.sh --auto --force --sid <database> --bank y
 ```
 
 On Windows, from a Command Prompt or PowerShell window (`/dryrun`, `-dryrun` and `--dryrun`

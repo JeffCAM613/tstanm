@@ -1,7 +1,7 @@
 -- ============================================================================
 -- run/apply - Anonymize
 -- ============================================================================
--- Sent to the worker session (as OP) after record.sql, for a run. Disables
+-- Sent to the worker session (as SYS) after record.sql, for a run. Disables
 -- the triggers of OP, applies the inventory - free text, identifiers, then
 -- labels and attributes, each column in its own transaction, a big table's
 -- in batches of their own - enables the triggers again and ends the run

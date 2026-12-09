@@ -1,7 +1,7 @@
 -- ============================================================================
 -- run/record - Record the translations of a run
 -- ============================================================================
--- Sent to the worker session (as OP) after plan.sql and the confirmation,
+-- Sent to the worker session (as SYS) after plan.sql and the confirmation,
 -- for a run. Records the new identities and their translations in anon_meta
 -- before anything in OP changes - an existing translation is reused, never
 -- regenerated - and builds the typed lookups apply.sql reads.

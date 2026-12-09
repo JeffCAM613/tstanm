@@ -1,7 +1,7 @@
 -- ============================================================================
 -- run/plan - Checks and plan of a run (read-only)
 -- ============================================================================
--- Sent to the worker session (as OP) after start.sql. Runs the preflight:
+-- Sent to the worker session (as SYS) after start.sql. Runs the preflight:
 -- the inventory against the database, the identities captured and
 -- classified, each one's translation planned, and every check recorded in
 -- anon_meta.anon_check. Nothing in OP changes. A run its checks find unsafe

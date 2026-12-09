@@ -2,11 +2,11 @@
 -- run/stop - Ask a run to stop
 -- ============================================================================
 -- Sent by the wrapper (run_op_anonymization.bat or .sh) to its monitor
--- session (as OP) on Ctrl+C. The run reads the request between two columns:
+-- session (as SYS) on Ctrl+C. The run reads the request between two columns:
 -- it completes the column it is working on, enables the triggers of OP again,
--- and ends STOPPED. Can also be run by hand, from any session as OP:
+-- and ends STOPPED. Can also be run by hand, as SYS:
 --
---   sqlplus op/<password>@<database> @op/sql/run/stop.sql <run id>
+--   sqlplus sys@<database> as sysdba @op/sql/run/stop.sql <run id>
 --
 -- Prints ANON_STOP|REQUESTED, or ANON_STOP|FAILED|<message>.
 -- ============================================================================

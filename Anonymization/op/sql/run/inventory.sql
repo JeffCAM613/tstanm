@@ -1,7 +1,7 @@
 -- ============================================================================
 -- run/inventory - The loaded inventory, against this database
 -- ============================================================================
--- Sent to the worker session (as OP) after the inventory was loaded and
+-- Sent to the worker session (as SYS) after the inventory was loaded and
 -- 21_validate_inventory.sql accepted it: how many items it holds, where they
 -- come from, and how many are in this database.
 --

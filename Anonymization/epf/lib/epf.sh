@@ -1566,8 +1566,11 @@ invoke_main() {
 
     config_text='config/anonymization_epf.ini'
     if ! read_config_file "$CONFIG_FILE"; then
-        (( CLI_AUTO )) && exit_tool $EXIT_ERROR "--auto needs config/anonymization_epf.ini, and there is none: $CONFIG_FILE. Copy config/anonymization_epf.template.ini to it and fill it in."
+        # Without the file, --auto takes what it needs from the command line
+        # (--sid, --bank) and the environment (ANON_SYS_PASSWORD):
+        # get_settings stops on what is missing.
         config_text='none (config/anonymization_epf.ini): every value is asked for'
+        (( CLI_AUTO )) && config_text='none (config/anonymization_epf.ini): the values come from the command line and the environment'
     fi
     [ -n "${ANON_SYS_PASSWORD:-}" ] && config_text+='; the SYS password from the environment'
     write_kv Configuration "$config_text"

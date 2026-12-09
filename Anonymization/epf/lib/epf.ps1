@@ -1475,11 +1475,11 @@ function Invoke-Main {
     $file = Read-ConfigFile $script:ConfigFile
     $configText = 'config\anonymization_epf.ini'
     if ($null -eq $file) {
-        if ($cli.Auto) {
-            Exit-Tool $script:ExitError ('/auto needs config\anonymization_epf.ini, and there is none: ' + $script:ConfigFile +
-                                          '. Copy config\anonymization_epf.template.ini to it and fill it in.')
-        }
+        # Without the file, /auto takes what it needs from the command line
+        # (/sid, /bank) and the environment (ANON_SYS_PASSWORD): Get-Settings
+        # stops on what is missing.
         $configText = 'none (config\anonymization_epf.ini): every value is asked for'
+        if ($cli.Auto) { $configText = 'none (config\anonymization_epf.ini): the values come from the command line and the environment' }
     }
     if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('ANON_SYS_PASSWORD'))) {
         $configText = $configText + '; the SYS password from the environment'

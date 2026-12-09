@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Typed identity diagnostics - read-only, counts only
 -- ============================================================================
---   sqlplus op/<password>@<TNS> @tests/manual/typed_identity_diagnostics.sql
+--   sqlplus sys@<TNS> as sysdba @tests/manual/typed_identity_diagnostics.sql
 --
 -- Answers, on THIS database, the questions the identity model depends on -
 -- before a run, on raw data. Every result is a count or a structure/screen

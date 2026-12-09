@@ -3,7 +3,7 @@
 -- ============================================================================
 -- Read-only. Safe at any time.
 --
---   sqlplus op/<password>@<TNS> @tests/manual/check_tables_exist.sql
+--   sqlplus sys@<TNS> as sysdba @tests/manual/check_tables_exist.sql
 --
 -- Answers "what will be skipped?" before committing to a run. The inventory
 -- deliberately covers several KTP/CTI versions, so some absences are normal -

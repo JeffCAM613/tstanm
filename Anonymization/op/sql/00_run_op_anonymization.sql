@@ -6,8 +6,9 @@
 -- run_op_anonymization.sh on Linux - runs the same steps through the entry
 -- scripts of sql/run, in sessions it watches, and shows them live.
 --
--- To run it directly:
---   sqlplus /nolog @00_run_op_anonymization.sql <sid> <syspwd> <oppwd> \
+-- To run it directly, as SYS only (the engine is OP's package and works with
+-- OP's rights; the OP password is not needed):
+--   sqlplus /nolog @00_run_op_anonymization.sql <sid> <syspwd> \
 --       <tbs_data> <tbs_index> <mode> \
 --       <ent> <ptf> <cpty> <unclassified> <acct>                    (rename IDs) \
 --       <ent_desc> <ptf_desc> <cpty_desc> <uncl_desc> <acct_desc>   (labels) \
@@ -15,19 +16,19 @@
 --       <parallel> <fail_on_missing> <approve_structure_only> <inventory_data_file> <mask_master> <mask_transactions>
 --
 -- Parameters
---   &1  ORACLE_SID                  &14 ANONYMIZE_COUNTERPARTY_DESCRIPTION
---   &2  SYS password                &15 ANONYMIZE_UNCLASSIFIED_PARTY_DESCRIPTION
---   &3  OP password                 &16 ANONYMIZE_BANK_ACCOUNT_DESCRIPTION
---   &4  TABLESPACE_DATA             &17 ANONYMIZE_ENTITY_ATTRIBUTES
---   &5  TABLESPACE_INDEX            &18 ANONYMIZE_PORTFOLIO_ATTRIBUTES
---   &6  mode EXECUTE|DRYRUN         &19 ANONYMIZE_COUNTERPARTY_ATTRIBUTES
---   &7  ANONYMIZE_ENTITY            &20 ANONYMIZE_UNCLASSIFIED_PARTY_ATTRIBUTES
---   &8  ANONYMIZE_PORTFOLIO         &21 ANONYMIZE_BANK_ACCOUNT_ATTRIBUTES
---   &9  ANONYMIZE_COUNTERPARTY      &22 PARALLEL_DEGREE
---   &10 ANONYMIZE_UNCLASSIFIED_PARTY &23 FAIL_ON_MISSING_OBJECT
---   &11 ANONYMIZE_BANK_ACCOUNT      &24 APPROVE_STRUCTURE_ONLY_ACCOUNTS
---   &12 ANONYMIZE_ENTITY_DESCRIPTION &25 generated inventory INSERT file
---   &13 ANONYMIZE_PORTFOLIO_DESCRIPTION
+--   &1  ORACLE_SID                      &14 ANONYMIZE_UNCLASSIFIED_PARTY_DESCRIPTION
+--   &2  SYS password                    &15 ANONYMIZE_BANK_ACCOUNT_DESCRIPTION
+--   &3  TABLESPACE_DATA                 &16 ANONYMIZE_ENTITY_ATTRIBUTES
+--   &4  TABLESPACE_INDEX                &17 ANONYMIZE_PORTFOLIO_ATTRIBUTES
+--   &5  mode EXECUTE|DRYRUN             &18 ANONYMIZE_COUNTERPARTY_ATTRIBUTES
+--   &6  ANONYMIZE_ENTITY                &19 ANONYMIZE_UNCLASSIFIED_PARTY_ATTRIBUTES
+--   &7  ANONYMIZE_PORTFOLIO             &20 ANONYMIZE_BANK_ACCOUNT_ATTRIBUTES
+--   &8  ANONYMIZE_COUNTERPARTY          &21 PARALLEL_DEGREE
+--   &9  ANONYMIZE_UNCLASSIFIED_PARTY    &22 FAIL_ON_MISSING_OBJECT
+--   &10 ANONYMIZE_BANK_ACCOUNT          &23 APPROVE_STRUCTURE_ONLY_ACCOUNTS
+--   &11 ANONYMIZE_ENTITY_DESCRIPTION    &24 generated inventory INSERT file
+--   &12 ANONYMIZE_PORTFOLIO_DESCRIPTION &25 MASK_BANK_ACCOUNT_DETAILS
+--   &13 ANONYMIZE_COUNTERPARTY_DESCRIPTION &26 MASK_TRANSACTION_BANK_DETAILS
 --
 -- Each category's three switches are independent: the first renames
 -- identifiers, the second masks labels, the third masks attributes and
@@ -36,31 +37,30 @@
 
 DEFINE db_sid          = &1
 DEFINE sys_password    = &2
-DEFINE op_password     = &3
-DEFINE tbs_data        = &4
-DEFINE tbs_index       = &5
-DEFINE run_mode        = &6
-DEFINE do_entity       = &7
-DEFINE do_portfolio    = &8
-DEFINE do_counterparty = &9
-DEFINE do_unclassified = &10
-DEFINE do_account      = &11
-DEFINE desc_entity     = &12
-DEFINE desc_portfolio  = &13
-DEFINE desc_cpty       = &14
-DEFINE desc_uncl       = &15
-DEFINE desc_account    = &16
-DEFINE attr_entity     = &17
-DEFINE attr_portfolio  = &18
-DEFINE attr_cpty       = &19
-DEFINE attr_uncl       = &20
-DEFINE attr_account    = &21
-DEFINE parallel_degree = &22
-DEFINE fail_missing    = &23
-DEFINE approve_struct  = &24
-DEFINE inventory_data  = &25
-DEFINE mask_master     = &26
-DEFINE mask_tx         = &27
+DEFINE tbs_data        = &3
+DEFINE tbs_index       = &4
+DEFINE run_mode        = &5
+DEFINE do_entity       = &6
+DEFINE do_portfolio    = &7
+DEFINE do_counterparty = &8
+DEFINE do_unclassified = &9
+DEFINE do_account      = &10
+DEFINE desc_entity     = &11
+DEFINE desc_portfolio  = &12
+DEFINE desc_cpty       = &13
+DEFINE desc_uncl       = &14
+DEFINE desc_account    = &15
+DEFINE attr_entity     = &16
+DEFINE attr_portfolio  = &17
+DEFINE attr_cpty       = &18
+DEFINE attr_uncl       = &19
+DEFINE attr_account    = &20
+DEFINE parallel_degree = &21
+DEFINE fail_missing    = &22
+DEFINE approve_struct  = &23
+DEFINE inventory_data  = &24
+DEFINE mask_master     = &25
+DEFINE mask_tx         = &26
 
 SET ECHO OFF
 SET VERIFY OFF
@@ -107,16 +107,9 @@ PROMPT ====================================================================
 
 
 -- ============================================================================
--- Everything else runs as OP
+-- Everything else runs in the same session, as SYS: the engine is OP's package
+-- (definer rights), so it works with OP's privileges whoever calls it.
 -- ============================================================================
-SET TERMOUT OFF
-CONNECT op/"&op_password"@&db_sid
-SET TERMOUT ON
-
--- Assert the connection immediately. TERMOUT OFF hides a failed CONNECT, and
--- SQL*Plus does not always treat one as a SQLERROR - so without this a bad
--- connect surfaces much later as ORA-03114 on whatever statement happens to run
--- next, naming the wrong culprit.
 SET HEADING OFF
 SELECT 'Connected as ' || USER || ' on ' || SYS_CONTEXT('USERENV', 'DB_NAME')
        || ' (session ' || SYS_CONTEXT('USERENV', 'SID') || ')' AS connected FROM dual;
@@ -129,8 +122,8 @@ SET HEADING OFF
 
 -- Inventory load.
 --
--- The table was cleared by 10_create_metadata_schema.sql as SYS, using TRUNCATE
--- rather than a DELETE here as OP - see the comment there for why.
+-- The table was cleared by 10_create_metadata_schema.sql, using TRUNCATE
+-- rather than a DELETE here - see the comment there for why.
 --
 -- The generated INSERT file is run directly rather than @-included from inside
 -- another @-included script: a nested @ with the path arriving through a second
@@ -254,7 +247,7 @@ PROMPT  Complete
 PROMPT ====================================================================
 PROMPT
 PROMPT  Next: verify the result.
-PROMPT      sqlplus op/<password>@<TNS> @verify\verify_op_coverage.sql
+PROMPT      sqlplus sys@<TNS> as sysdba @verify\verify_op_coverage.sql
 PROMPT
 
 SPOOL OFF

@@ -1,7 +1,7 @@
 -- ============================================================================
 -- run/count - The work of a dry run (read-only)
 -- ============================================================================
--- Sent to the worker session (as OP) after plan.sql, for a dry run. Counts,
+-- Sent to the worker session (as SYS) after plan.sql, for a dry run. Counts,
 -- table by table and column by column, what a run would change - against the
 -- same plan a run would apply - and ends the run COMPLETED. Nothing in OP or
 -- in the translations changes. A stop request (stop.sql) ends it STOPPED

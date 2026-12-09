@@ -182,7 +182,7 @@ write_rule() {
     write_out " ${line// /=}" "${1:-White}"
 }
 
-# "   Database           OPDB: connected as SYS and as OP"
+# "   Database           OPDB: connected as SYS"
 write_kv() {
     local line
     printf -v line '   %-19s%s' "$1" "$2"

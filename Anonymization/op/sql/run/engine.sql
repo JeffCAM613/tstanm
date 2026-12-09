@@ -1,7 +1,7 @@
 -- ============================================================================
 -- run/engine - Whether the engine is installed and valid
 -- ============================================================================
--- Sent to the worker session (as OP) right after 30_install_engine.sql.
+-- Sent to the worker session (as SYS) right after 30_install_engine.sql.
 --
 -- Prints ANON_ENGINE|<package status>|<body status>|<version>
 -- (the version only when both are VALID).
@@ -19,8 +19,8 @@ BEGIN
    SELECT NVL(MAX(CASE WHEN object_type = 'PACKAGE' THEN status END), 'MISSING'),
           NVL(MAX(CASE WHEN object_type = 'PACKAGE BODY' THEN status END), 'MISSING')
      INTO v_spec, v_body
-     FROM user_objects
-    WHERE object_name = 'ANON_ENGINE';
+     FROM all_objects
+    WHERE owner = 'OP' AND object_name = 'ANON_ENGINE';
    IF v_spec = 'VALID' AND v_body = 'VALID' THEN
       EXECUTE IMMEDIATE 'BEGIN :v := op.anon_engine.tool_version; END;' USING OUT v_version;
    END IF;

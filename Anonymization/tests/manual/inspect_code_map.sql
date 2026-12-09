@@ -3,7 +3,7 @@
 -- ============================================================================
 -- Read-only. Safe at any time.
 --
---   sqlplus op/<password>@<TNS> @tests/manual/inspect_code_map.sql
+--   sqlplus sys@<TNS> as sysdba @tests/manual/inspect_code_map.sql
 --
 -- anon_meta.code_map is the only record of what the original values were. This
 -- shows its shape and looks for the things that would make it untrustworthy.

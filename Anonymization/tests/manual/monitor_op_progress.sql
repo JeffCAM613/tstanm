@@ -3,7 +3,7 @@
 -- ============================================================================
 -- Read-only. Run from a SECOND session while an anonymization is going.
 --
---   sqlplus op/<password>@<TNS> @tests/manual/monitor_op_progress.sql
+--   sqlplus sys@<TNS> as sysdba @tests/manual/monitor_op_progress.sql
 --
 -- run_op_anonymization.bat and .sh show the same live: this is for a DBA in
 -- SQL*Plus, or for a run started from 00_run_op_anonymization.sql. sqlplus prints

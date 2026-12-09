@@ -1,6 +1,6 @@
 # OP Anonymization - User Guide
 
-**KTP Payment Factory - OP schema - version 0.5.1**
+**KTP Payment Factory - OP schema - version 0.5.2**
 
 This guide is for the person who runs the tool: what to prepare, what to type, what you will see,
 and how to know it worked. You do not need the internals for any of it; they are in the
@@ -41,7 +41,7 @@ switched on, in `config\anonymization.ini`.
       5.1** - part of every supported Windows version
 - [ ] On **Linux**: `sqlplus` in `PATH` (or in `$ORACLE_HOME/bin`), **bash 4.2** or later and
       **awk** - part of every supported distribution (section 12)
-- [ ] The **SYS** password and the **OP** schema password
+- [ ] The **SYS** password - the only login the run needs; the OP schema password is not asked for
 - [ ] About **an hour** of uninterrupted time for a run on a production-sized copy
 - [ ] A machine **on the same network as the database**
 
@@ -98,13 +98,15 @@ cd Anonymization
 cp config/anonymization.template.ini config/anonymization.ini
 ```
 
-Open `config\anonymization.ini` and fill in the database. **Leave the passwords
-blank**: they are then asked for when the run starts, masked, and passed to SQL\*Plus on its input
-only - never on a command line, never written down. The file is fully commented.
+Open `config\anonymization.ini` and fill in the database. **Leave the SYS password
+blank**: it is then asked for when the run starts, masked, and passed to SQL\*Plus on its input
+only - never on a command line, never written down. The run connects as SYS only: the engine is
+OP's own package and changes OP's tables with OP's rights, so the OP password is not needed. The
+file is fully commented.
 
 | Setting | Default | What it means |
 |---|---|---|
-| `ORACLE_SID` | - | The database: its alias in `tnsnames.ora`, or `host:port/service` |
+| `ORACLE_SID` | - | The database: its alias in `tnsnames.ora`, or `host:port/service`. For a container database, its pluggable database that holds OP |
 | `TABLESPACE_DATA` / `TABLESPACE_INDEX` | OP's | Where `ANON_META` lives. Blank: where most of OP's tables and most of its indexes are, found by the tool |
 | `ANONYMIZE_<CATEGORY>` | `y` | Rename the codes of that category (`ENTITY`, `PORTFOLIO`, `COUNTERPARTY`, `UNCLASSIFIED_PARTY`, `BANK_ACCOUNT`) |
 | `ANONYMIZE_<CATEGORY>_DESCRIPTION` | `y` | Mask the labels of that category |
@@ -131,11 +133,10 @@ translation, even with the three `BANK_ACCOUNT` switches off. Its code is rename
 
 **Without questions.** `/auto` asks nothing. Both bank-detail choices must then be in the file,
 `y` or `n`: without them the run stops before it starts. Everything comes from the file, and the
-passwords from the environment:
+SYS password from the environment:
 
 ```batch
 set ANON_SYS_PASSWORD=...
-set ANON_OP_PASSWORD=...
 op\run_op_anonymization.bat /auto /dryrun
 ```
 
@@ -143,7 +144,6 @@ On Linux:
 
 ```bash
 export ANON_SYS_PASSWORD=...
-export ANON_OP_PASSWORD=...
 op/run_op_anonymization.sh --auto --dryrun
 ```
 
@@ -165,21 +165,20 @@ op/run_op_anonymization.sh --dryrun          # on Linux
 
 ### Getting ready
 
-The run finds SQL\*Plus, reads the configuration, asks what it leaves blank, connects as SYS and as
-OP, creates or updates `ANON_META`, installs the engine and loads the inventory. Each is one line:
+The run finds SQL\*Plus, reads the configuration, asks what it leaves blank, connects as SYS,
+creates or updates `ANON_META`, installs the engine and loads the inventory. Each is one line:
 
 ```
- OP Anonymization 0.5.1                                                  dry run
+ OP Anonymization 0.5.2                                                  dry run
  -------------------------------------------------------------------------------
 
  Getting ready
    sqlplus            C:\oracle\product\19.0.0\client_1\bin\sqlplus.exe
    Configuration      config\anonymization.ini
 
- -- Passwords ------------------------------------------------------------------
+ -- Password -------------------------------------------------------------------
    Sent to sqlplus on its input: never on a command line, never written down.
  > SYS password: ********
- > OP password: ********
 
  -- Bank statement identifiers -------------------------------------------------
    WARNING: Original BBAN, RIB, IBAN and SWIFT tag 25 values may be needed to troubleshoot bank statements.
@@ -188,9 +187,9 @@ OP, creates or updates `ANON_META`, installs the engine and loads the inventory.
    Transactions: counterparty IBAN/RIB of payments and imports, and the account numbers of bank statements and payment files.
  > Replace account-master BBAN/RIB and check digits and clear SWIFT tag 25? [Y/n]:
  > Clear counterparty IBAN/RIB in transactions, and account numbers in bank statements and payment files? [Y/n]:
-   Database           OPDB: connected as SYS and as OP (Oracle 19.21)
+   Database           OPDB: connected as SYS (Oracle 19.21)
    Metadata           ANON_META on tablespace DATA, like OP: up to date (0:01)
-   Engine             version 0.5.1 (installed, 0:03)
+   Engine             version 0.5.2 (installed, 0:03)
    Inventory          576 items (560 shipped, 16 of this site): 429 in this database,
                       147 not here (they are skipped)
 
@@ -424,10 +423,10 @@ On Linux, `kill -INT <pid>` - or `kill <pid>` - from another terminal does the s
 run started in the background, for example (section 12).
 
 **Closing the window during a run is not safe on Windows:** the triggers of OP could stay disabled.
-If it happens, run this from SQL\*Plus as OP:
+If it happens, run this from SQL\*Plus as SYS (it asks for the password):
 
 ```batch
-sqlplus op/<password>@<database> @op\sql\run\recover.sql <run id>
+sqlplus sys@<database> as sysdba @op\sql\run\recover.sql <run id>
 ```
 
 While the run is still working in the database it changes nothing - the run then ends by itself and
@@ -558,7 +557,7 @@ bash 4.2 or later, awk and the usual system commands: nothing to install beyond 
 ### Unpacking
 
 ```bash
-unzip Anonymization_0.5.1.zip
+unzip Anonymization_0.5.2.zip
 cd Anonymization
 op/run_op_anonymization.sh --help
 ```
@@ -582,7 +581,6 @@ A run keeps its sessions open for its whole length. Start it where nothing can c
 
 ```bash
 export ANON_SYS_PASSWORD=...
-export ANON_OP_PASSWORD=...
 nohup op/run_op_anonymization.sh --auto --force > run.out 2>&1 &
 tail -f run.out
 ```
@@ -605,7 +603,7 @@ names of tables and columns only.
 | Options | `/dryrun`, `/auto`, `/force`, `/verbose`, `/no-open`, `/no-color`, `/inventory`, `/help` | the same with `--`: `--dryrun`... (`-dryrun` and `/dryrun` are accepted too) |
 | A password while it is typed | shown as `*` | not shown |
 | The terminal closed during a run | not safe: `recover.sql` (section 8) | the run goes on to its end |
-| Stopping from another terminal | `op\sql\run\stop.sql <run id>` as OP | the same, or `kill -INT <pid>` |
+| Stopping from another terminal | `op\sql\run\stop.sql <run id>` as SYS | the same, or `kill -INT <pid>` |
 | `report.html` at the end | opened in the browser | its path; opened only on a desktop |
 | The wrapper | PowerShell, `op\lib\*.ps1` | bash and awk, `op/lib/*.sh` and `*.awk` |
 
@@ -638,10 +636,10 @@ op/run_op_anonymization.sh --help             every option
 | | |
 |---|---|
 | Run folder | `op\logs\<date>_<time>_R-<run>\` (`op/logs/...` on Linux) |
-| Passwords without questions | `ANON_SYS_PASSWORD`, `ANON_OP_PASSWORD` |
-| Verify again | `sqlplus op/<pwd>@<database> @op\verify\verify_op_coverage.sql` |
-| Stop a run from another session | `sqlplus op/<pwd>@<database> @op\sql\run\stop.sql <run id>` |
-| After a closed window | `sqlplus op/<pwd>@<database> @op\sql\run\recover.sql <run id>` |
+| The password without questions | `ANON_SYS_PASSWORD` (SYS is the only login) |
+| Verify again | `sqlplus sys@<database> as sysdba @op\verify\verify_op_coverage.sql` |
+| Stop a run from another session | `sqlplus sys@<database> as sysdba @op\sql\run\stop.sql <run id>` |
+| After a closed window | `sqlplus sys@<database> as sysdba @op\sql\run\recover.sql <run id>` |
 | Exit codes | `0` PASS (a dry run: completed) - `1` failed or not started - `2` FAIL - `3` REVIEW REQUIRED - `4` INCOMPLETE - `5` stopped |
 
 On Linux the same commands, with `/` in the paths; a run is also stopped by `kill -INT <pid>`.

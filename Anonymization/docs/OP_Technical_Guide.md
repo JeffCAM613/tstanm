@@ -1,6 +1,6 @@
 # OP Anonymization - Technical Guide
 
-**KTP Payment Factory - OP schema - version 0.5.1**
+**KTP Payment Factory - OP schema - version 0.5.2**
 
 Everything needed to understand, operate, maintain and extend the tool. For the shorter
 run-it-and-go instructions, read the *OP Anonymization - User Guide*.
@@ -368,16 +368,22 @@ op\verify\verify_op_coverage.sql     the verification
 ### Sessions
 
 The wrapper starts `sqlplus -S -L /nolog` processes and writes on their standard input; **the
-passwords travel only there**, in the `CONNECT` line. None is on a command line, in a file, or in
+password travels only there**, in the `CONNECT` line. It is not on a command line, in a file, or in
 the environment of a process it starts.
+
+Every session is **SYS** (`AS SYSDBA`): the SYS password is the only one the run needs. The engine
+is `op.anon_engine`, a package owned by OP with definer rights: SYS installs and calls it, and it
+changes OP's tables with OP's own privileges (the grants of `10_create_metadata_schema.sql`). The
+test session checks the database before anything else: the root of a container database, or a
+database without the OP schema (`ANON_OWNER|0`), ends the run there, nothing changed.
 
 | Session | Connected as | Runs |
 |---|---|---|
-| test | SYS, then OP | `run/session.sql`: what the connection reaches |
+| test | SYS | `run/session.sql`: what the connection reaches, and whether OP is there |
 | SYS | SYS | `10_create_metadata_schema.sql`; `run/tune.sql` ON before the work, OFF after it |
-| worker | OP, kept open | `30_install_engine.sql`, `run/engine.sql`, the inventory, `21_validate_inventory.sql`, `run/inventory.sql`, then `run/start.sql`, `run/plan.sql`, and `run/count.sql` (a dry run) or `run/record.sql` and `run/apply.sql` (a run) |
-| monitor | OP, kept open | `run/poll.sql` about every two seconds; `run/stop.sql` on Ctrl+C; `run/results.sql` at the end |
-| verifier | OP | `verify_op_coverage.sql` (a run) |
+| worker | SYS, kept open | `30_install_engine.sql`, `run/engine.sql`, the inventory, `21_validate_inventory.sql`, `run/inventory.sql`, then `run/start.sql`, `run/plan.sql`, and `run/count.sql` (a dry run) or `run/record.sql` and `run/apply.sql` (a run) |
+| monitor | SYS, kept open | `run/poll.sql` about every two seconds; `run/stop.sql` on Ctrl+C; `run/results.sql` at the end |
+| verifier | SYS | `verify_op_coverage.sql` (a run) |
 
 Each command sent to a kept session is followed by `PROMPT <marker>`; the wrapper reads the output up
 to that marker. The engine's state - the run, its plan - stays in the worker session from the checks
@@ -411,7 +417,7 @@ of tables and columns, only - never an identifier.
 
 | Script | Does | Prints |
 |---|---|---|
-| `session.sql` | Says what the connection reaches | `ANON_SESSION` |
+| `session.sql` | Says what the connection reaches, and whether the OP schema is there | `ANON_SESSION`, `ANON_OWNER` |
 | `engine.sql` | Says whether the engine is valid, and its version | `ANON_ENGINE` |
 | `inventory.sql` | Counts the loaded inventory against this database | `ANON_INVENTORY` |
 | `start.sql` | `configure`, `start_run` | `ANON_RUN`, `ANON_RESULT` |
@@ -426,8 +432,8 @@ of tables and columns, only - never an identifier.
 | `results.sql` | The figures of a run | `ANON_R_...` |
 | `recover.sql` | Ends a run whose session was lost, unless that session still works; enables the triggers of OP when the run left them disabled | `ANON_RECOVER` |
 
-`op\sql\00_run_op_anonymization.sql` runs the same steps as one script in one session, for SQL\*Plus
-without the wrapper; the regression suite uses it.
+`op\sql\00_run_op_anonymization.sql` runs the same steps as one script in one session, as SYS, for
+SQL\*Plus without the wrapper; the regression suite uses it.
 
 ---
 

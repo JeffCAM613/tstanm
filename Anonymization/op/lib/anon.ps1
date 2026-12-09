@@ -3,8 +3,9 @@
 # ============================================================================
 # Purpose : Implementation of run_op_anonymization.bat. Reads the command
 #           line and config\anonymization.ini, asks for what they leave
-#           blank, gets ready by itself (sqlplus, the database as SYS and as
-#           OP, the ANON_META schema, the engine, the inventory), then runs
+#           blank, gets ready by itself (sqlplus, the database as SYS - the
+#           only login it needs -, the ANON_META schema, the engine, the
+#           inventory), then runs
 #           the anonymization - or its dry run - in one sqlplus session while
 #           a second one watches it, verifies a run, and leaves a folder with
 #           the run's report (report.html), its output and its figures.
@@ -217,11 +218,12 @@ Options
   /no-color   no colours on the screen
   /help       this text
 
-Passwords
-  Asked for, masked, when the configuration file leaves them blank. Without
-  questions (/auto) they come from the environment - ANON_SYS_PASSWORD and
-  ANON_OP_PASSWORD - or from the configuration file. They reach sqlplus on
-  its input only.
+Login
+  As SYS, with its password - the only one the run needs: asked for, masked,
+  when the configuration file leaves it blank; without questions (/auto),
+  ANON_SYS_PASSWORD in the environment or SYS_PASSWORD in the configuration
+  file. It reaches sqlplus on its input only. The database is the one of OP:
+  for a container database, the alias of its pluggable database.
 
 Every run, dry runs included, leaves a folder in op\logs:
   report.html    the result, the figures, the checks; opened at the end
@@ -824,14 +826,18 @@ function Invoke-SqlScript {
     return [pscustomobject]@{ ExitCode = $process.ExitCode; Lines = $lines; Error = '' }
 }
 
-# Connects as $Login and says what to: ANON_SESSION of run/session.sql.
+# Connects as $Login and says what to: ANON_SESSION of run/session.sql, and
+# Owner (ANON_OWNER): '1' when the OP schema is there, '0' when not, '' when
+# unknown.
 function Test-Login {
     param($Login)
     $result = Invoke-SqlScript $Login ('test ' + $Login.User) @((Get-ScriptLine (Join-Path $script:RunSqlDir 'session.sql')))
+    $owner = ''
+    foreach ($line in $result.Lines) { if ($line -match '^ANON_OWNER\|(\d+)$') { $owner = $Matches[1] } }
     foreach ($line in $result.Lines) {
         if ($line -match '^ANON_SESSION\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$') {
             return [pscustomobject]@{ Ok = $true; Database = $Matches[2]; Container = $Matches[3]; Version = $Matches[4];
-                                      Clock = $Matches[5]; Error = '' }
+                                      Clock = $Matches[5]; Owner = $owner; Error = '' }
         }
     }
     $err = $result.Error
@@ -839,7 +845,7 @@ function Test-Login {
         foreach ($line in $result.Lines) { if ($line -match '(ORA-\d{5}|SP2-\d{4}).*') { $err = $Matches[0].Trim(); break } }
     }
     if ($err -eq '') { $err = 'the connection test printed nothing it could read' }
-    return [pscustomobject]@{ Ok = $false; Database = ''; Container = ''; Version = ''; Clock = ''; Error = $err }
+    return [pscustomobject]@{ Ok = $false; Database = ''; Container = ''; Version = ''; Clock = ''; Owner = ''; Error = $err }
 }
 
 # ----------------------------------------------------------------------------
@@ -955,7 +961,7 @@ function Request-Stop {
     }
     Write-Out ' Ctrl+C: the run stops after the table, column or batch it works on, then enables the triggers of OP again.' 'Yellow'
     if ($null -eq $state.Monitor) {
-        Write-Out (' The monitor session is not available: run op\sql\run\stop.sql ' + $state.RunId + ' as OP to stop it.') 'Yellow'
+        Write-Out (' The monitor session is not available: run op\sql\run\stop.sql ' + $state.RunId + ' as SYS to stop it.') 'Yellow'
         return
     }
     try {
@@ -1034,7 +1040,7 @@ function Update-LiveView {
 # The command that shows where a run is, for another window.
 function Get-StatusCommand {
     param($State)
-    return ('sqlplus op@' + $State.Tns + ' @op\sql\run\status.sql ' + $State.RunId)
+    return ('sqlplus sys@' + $State.Tns + ' as sysdba @op\sql\run\status.sql ' + $State.RunId)
 }
 
 # The lines of one poll: the steps go to the screen's accounts as they come;
@@ -1130,15 +1136,15 @@ function Get-Settings {
     if ($null -ne $File) { foreach ($k in $File.Keys) { $s[$k] = $File[$k] } }
     $interactive = -not $Cli.Auto
 
-    foreach ($pair in @(@('SYS_PASSWORD', 'ANON_SYS_PASSWORD'), @('OP_PASSWORD', 'ANON_OP_PASSWORD'))) {
-        $value = [Environment]::GetEnvironmentVariable($pair[1])
-        if (-not [string]::IsNullOrEmpty($value)) { $s[$pair[0]] = $value }
-    }
+    $value = [Environment]::GetEnvironmentVariable('ANON_SYS_PASSWORD')
+    if (-not [string]::IsNullOrEmpty($value)) { $s['SYS_PASSWORD'] = $value }
+    # The run needs no OP password: the OP_PASSWORD of an older file or
+    # environment is not used.
+    $s.Remove('OP_PASSWORD')
 
     # Missing without questions: what cannot be defaulted stops the run.
     $required = @(@('ORACLE_SID', 'the database (its alias in tnsnames.ora, or host:port/service)'),
-                  @('SYS_PASSWORD', 'the SYS password (or ANON_SYS_PASSWORD in the environment)'),
-                  @('OP_PASSWORD', 'the OP password (or ANON_OP_PASSWORD in the environment)'))
+                  @('SYS_PASSWORD', 'the SYS password (or ANON_SYS_PASSWORD in the environment)'))
     if (-not $interactive) {
         foreach ($r in $required) {
             if (-not (Test-Given $s $r[0])) {
@@ -1151,11 +1157,10 @@ function Get-Settings {
         Write-Ask 'Database'
         $s['ORACLE_SID'] = Read-Answer 'Database (its alias in tnsnames.ora, or host:port/service)'
     }
-    if (-not (Test-Given $s 'SYS_PASSWORD') -or -not (Test-Given $s 'OP_PASSWORD')) {
-        Write-Ask 'Passwords'
+    if (-not (Test-Given $s 'SYS_PASSWORD')) {
+        Write-Ask 'Password'
         Write-Out '   Sent to sqlplus on its input: never on a command line, never written down.'
-        if (-not (Test-Given $s 'SYS_PASSWORD')) { $s['_SYS_SECRET'] = Read-Password 'SYS password' }
-        if (-not (Test-Given $s 'OP_PASSWORD')) { $s['_OP_SECRET'] = Read-Password 'OP password' }
+        $s['_SYS_SECRET'] = Read-Password 'SYS password'
     }
     # The tablespaces are never asked: those left blank are OP's, found once
     # connected (Find-Tablespaces).
@@ -1260,39 +1265,41 @@ function Get-Settings {
     return $s
 }
 
-# Connects as SYS and as OP, before anything else: a wrong alias or password
-# is a line here, not an error later. A password refused at a question is
-# asked again (three times at most).
+# Connects as SYS - the only login of the run - before anything else: a wrong
+# alias or password is a line here, not an error later. A password refused at
+# a question is asked again (three times at most). The database must hold OP:
+# the root of a container, or another database, is refused here. Returns the
+# logins by name (SYS), each with its Login and Test.
 function Connect-Database {
     param([hashtable]$Settings, [bool]$Interactive)
     $tns = [string]$Settings['ORACLE_SID']
-    $logins = @{}
-    foreach ($who in @('SYS', 'OP')) {
-        $secret = $null
-        if ($Settings.ContainsKey('_' + $who + '_SECRET')) { $secret = $Settings['_' + $who + '_SECRET'] }
-        else { $secret = ConvertTo-Secure ([string]$Settings[$who + '_PASSWORD']) }
-        $attempt = 0
-        while ($true) {
-            $attempt++
-            $login = New-Login $who.ToLowerInvariant() $secret $tns -Sysdba:($who -eq 'SYS')
-            Show-Status ('   Database           connecting as ' + $who + ' to ' + $tns)
-            $test = Test-Login $login
-            if ($test.Ok) {
-                $logins[$who] = [pscustomobject]@{ Login = $login; Test = $test }
-                break
-            }
-            $refused = $test.Error -match 'ORA-01017|ORA-01005'
-            Write-Out ('   ' + 'Database'.PadRight(19) + 'the connection as ' + $who + ' to ' + $tns + ' failed: ' + $test.Error) 'Red'
-            if ($refused -and $Interactive -and $attempt -lt 3) {
-                $secret = Read-Password ($who + ' password (again)')
-                continue
-            }
-            $hint = 'Check the database alias (ORACLE_SID in config\anonymization.ini) and that the database is open.'
-            if ($refused) { $hint = 'Check the ' + $who + ' password.' }
-            Exit-Tool $script:ExitError ($hint + ' Nothing was changed.')
+    $secret = $null
+    if ($Settings.ContainsKey('_SYS_SECRET')) { $secret = $Settings['_SYS_SECRET'] }
+    else { $secret = ConvertTo-Secure ([string]$Settings['SYS_PASSWORD']) }
+    $attempt = 0
+    while ($true) {
+        $attempt++
+        $login = New-Login 'sys' $secret $tns -Sysdba
+        Show-Status ('   Database           connecting as SYS to ' + $tns)
+        $test = Test-Login $login
+        if ($test.Ok) { break }
+        $refused = $test.Error -match 'ORA-01017|ORA-01005'
+        Write-Out ('   ' + 'Database'.PadRight(19) + 'the connection as SYS to ' + $tns + ' failed: ' + $test.Error) 'Red'
+        if ($refused -and $Interactive -and $attempt -lt 3) {
+            $secret = Read-Password 'SYS password (again)'
+            continue
         }
+        $hint = 'Check the database alias (ORACLE_SID in config\anonymization.ini) and that the database is open.'
+        if ($refused) { $hint = 'Check the SYS password.' }
+        Exit-Tool $script:ExitError ($hint + ' Nothing was changed.')
     }
-    return $logins
+    if ($test.Container -ceq 'CDB$ROOT') {
+        Exit-Tool $script:ExitError ($tns + ' is the root of a container database: give the alias (or host:port/service) of its pluggable database that holds OP. Nothing was changed.')
+    }
+    if ($test.Owner -eq '0') {
+        Exit-Tool $script:ExitError ('There is no OP schema on ' + $tns + ': give the alias (or host:port/service) of the database that holds OP. Nothing was changed.')
+    }
+    return @{ SYS = [pscustomobject]@{ Login = $login; Test = $test } }
 }
 
 # The tablespaces of ANON_META that config\anonymization.ini leaves blank:
@@ -1372,8 +1379,9 @@ function Invoke-Main {
         if ($cli.Auto) { Exit-Tool $script:ExitError ('/auto needs config\anonymization.ini, and there is none: ' + $script:ConfigFile) }
         $configText = 'none (config\anonymization.ini): every value is asked for'
     }
-    $fromEnv = @(@('ANON_SYS_PASSWORD', 'ANON_OP_PASSWORD') | Where-Object { -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($_)) })
-    if ($fromEnv.Count -gt 0) { $configText = $configText + '; passwords from the environment' }
+    if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('ANON_SYS_PASSWORD'))) {
+        $configText = $configText + '; the SYS password from the environment'
+    }
     Write-Kv 'Configuration' $configText
     $settings = Get-Settings $cli $file
 
@@ -1395,7 +1403,7 @@ function Invoke-Run {
     $logins = Connect-Database $Settings (-not $Cli.Auto)
     $sysTest = $logins['SYS'].Test
     $oracle = $sysTest.Version -replace '^(\d+\.\d+).*$', '$1'
-    Write-Kv 'Database' ($tns + ': connected as SYS and as OP (Oracle ' + $oracle + ')')
+    Write-Kv 'Database' ($tns + ': connected as SYS (Oracle ' + $oracle + ')')
 
     $script:Run = New-RunState $Settings $Version $dry $tns $sysTest.Database
     $state = $script:Run
@@ -1422,10 +1430,11 @@ function Invoke-Run {
     Write-Kv 'Metadata' ('ANON_META on ' + (Get-TablespaceText $Settings) + ': ' + $what + ' (' + (Format-Clock ((Get-Date) - $started).TotalSeconds) + ')')
     if ($script:StopAsked) { Exit-Tool $script:ExitStopped 'Stopped before the run began. Nothing in OP was changed.' }
 
-    # The worker session (as OP): the engine, the inventory, then the run.
+    # The worker session (as SYS): the engine, the inventory, then the run. The
+    # engine is OP's package and works with OP's rights.
     $started = Get-Date
-    $worker = Open-Session $logins['OP'].Login 'worker'
-    if (-not $worker.Ok) { Exit-Tool $script:ExitError ('The worker session did not connect as OP: ' + $worker.Error) }
+    $worker = Open-Session $logins['SYS'].Login 'worker'
+    if (-not $worker.Ok) { Exit-Tool $script:ExitError ('The worker session did not connect as SYS: ' + $worker.Error) }
     $state.Worker = $worker
     $lines = Invoke-SessionCommand $worker @((Get-ScriptLine (Join-Path $script:SqlDir '30_install_engine.sql')),
                                              (Get-ScriptLine (Join-Path $script:RunSqlDir 'engine.sql'))) {
@@ -1525,7 +1534,7 @@ function Invoke-Run {
     Write-RunFile $state.Folder 'inventory.sql' $state.InventorySql
     Write-Out (' Run ' + (Get-RunLabel $state.RunId) + '   ' + (Format-Folder $state.Folder))
 
-    $monitor = Open-Session $logins['OP'].Login 'monitor'
+    $monitor = Open-Session $logins['SYS'].Login 'monitor'
     if ($monitor.Ok) {
         $state.Monitor = $monitor
     } else {
@@ -1539,7 +1548,7 @@ function Invoke-Run {
     try {
         $status = Invoke-RunSteps $state $Cli
         if ($status -eq 'COMPLETED' -and -not $dry) {
-            $verify = Invoke-Verification $state $logins['OP'].Login
+            $verify = Invoke-Verification $state $logins['SYS'].Login
             $verifyCode = $verify.ExitCode
             $verifyLines = $verify.Lines
         }
@@ -1560,7 +1569,7 @@ function Invoke-Run {
         if ($null -ne $state.Monitor -and -not $state.Monitor.Ended) {
             $results = Invoke-SessionCommand $state.Monitor @($resultsScript) -TimeoutS 900
         } else {
-            $results = (Invoke-SqlScript $logins['OP'].Login 'results' @($resultsScript)).Lines
+            $results = (Invoke-SqlScript $logins['SYS'].Login 'results' @($resultsScript)).Lines
         }
     } catch {
         Write-Out (' The figures of the run could not be read: ' + $_.Exception.Message) 'Yellow'
@@ -1770,7 +1779,7 @@ function Repair-Run {
     param($State, [string]$Status)
     $byHand = 'op\sql\run\recover.sql ' + $State.RunId
     if ($null -eq $State.Monitor -or $State.Monitor.Ended -or $State.RunId -eq 0) {
-        Write-Out (' The run could not be checked. Once it has ended, run ' + $byHand + ' as OP: it enables the triggers of OP again if needed.') 'Red'
+        Write-Out (' The run could not be checked. Once it has ended, run ' + $byHand + ' as SYS: it enables the triggers of OP again if needed.') 'Red'
         return $Status
     }
     try {
@@ -1785,7 +1794,7 @@ function Repair-Run {
             }
         }
     } catch {
-        Write-Out (' The run could not be checked: ' + $_.Exception.Message + ' Once it has ended, run ' + $byHand + ' as OP.') 'Red'
+        Write-Out (' The run could not be checked: ' + $_.Exception.Message + ' Once it has ended, run ' + $byHand + ' as SYS.') 'Red'
     }
     return $Status
 }

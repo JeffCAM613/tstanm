@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Flag impact analysis - which columns each flag actually governs
 -- ============================================================================
---   sqlplus op/<password>@<TNS> @tools/analyze_flag_impact.sql
+--   sqlplus sys@<TNS> as sysdba @tools/analyze_flag_impact.sql
 --
 -- Run from the Anonymization folder - output paths are relative.
 --
@@ -417,7 +417,7 @@ BEGIN
    w;
    w('---');
    w;
-   w('_Regenerate:_ `sqlplus op/<password>@<TNS> @tools/analyze_flag_impact.sql`');
+   w('_Regenerate:_ `sqlplus sys@<TNS> as sysdba @tools/analyze_flag_impact.sql`');
 END;
 /
 

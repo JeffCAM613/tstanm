@@ -3,7 +3,7 @@
 -- ============================================================================
 -- Read-only. Safe at any time.
 --
---   sqlplus op/<password>@<TNS> @tests/manual/row_counts.sql
+--   sqlplus sys@<TNS> as sysdba @tests/manual/row_counts.sql
 --
 -- Use it to size a run. Runtime is dominated by the handful of history tables
 -- at the bottom of this output, not by the number of columns in the inventory.

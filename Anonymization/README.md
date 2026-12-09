@@ -1,4 +1,4 @@
-# OP Anonymization 0.5.1
+# OP Anonymization 0.5.2
 
 Anonymizes client-identifying data in the OP schema of a KTP Payment Factory Oracle database, so
 that a copy of a production instance can be used for development, testing and support without
@@ -62,8 +62,9 @@ op/run_op_anonymization.sh
 ```
 
 Settings live in `config/anonymization.ini` (copy it from `anonymization.template.ini`). What it
-leaves blank is asked for when the run starts; passwords are best left blank - they are then asked
-for, masked, and passed to sqlplus on its input only.
+leaves blank is asked for when the run starts. The run logs in as SYS only - the OP password is not
+needed; the SYS password is best left blank - it is then asked for, masked, and passed to sqlplus on
+its input only.
 
 Every run - dry runs included - leaves a folder in `op\logs\` with **`report.html`** (the result,
 the figures, the checks; opened at the end), `report.txt`, `verify.txt` (a run), `console.log`,

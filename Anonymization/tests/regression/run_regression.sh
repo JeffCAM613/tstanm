@@ -68,11 +68,11 @@ run() {
   local mode=$1 i d a
   read -r -a i <<< "$2"; read -r -a d <<< "$3"; read -r -a a <<< "$4"
   docker exec -w /tmp/v4/op "$CT" bash -c "mkdir -p logs && sqlplus -L /nolog @sql/00_run_op_anonymization.sql \
-     '$SVC' '$SYSPWD' op USERS USERS $mode ${i[*]} ${d[*]} ${a[*]} 1 n $5 /tmp/v4/inv.sql ${6:-y} ${7:-y}" > "$WORK/last.log" 2>&1
+     '$SVC' '$SYSPWD' USERS USERS $mode ${i[*]} ${d[*]} ${a[*]} 1 n $5 /tmp/v4/inv.sql ${6:-y} ${7:-y}" > "$WORK/last.log" 2>&1
   RC=$?
 }
 run_all_on() { run EXECUTE "y y y y y" "y y y y y" "y y y y y" y; }
-verify()     { docker exec -w /tmp/v4/op "$CT" sqlplus -L -S "op/op@$SVC" @verify/verify_op_coverage.sql \
+verify()     { docker exec -w /tmp/v4/op "$CT" sqlplus -L -S "$SYSCONN" @verify/verify_op_coverage.sql \
                  > "$WORK/verify.log" 2>&1
                RC=$?; }
 # Counts the PASS/FAIL lines an assertion script prints. Read through a process
@@ -83,9 +83,9 @@ asserts()    { local line
                   say "$line"
                done < <(sysfile "$@" | grep -E '^(PASS|FAIL)'); }
 fresh()      { sysfile @tests/regression/fixture_schema.sql >/dev/null && sysfile @tests/regression/fixture_data.sql >/dev/null; }
-# One session as OP, fed its commands on its input as the wrapper feeds its
+# One session as SYS, fed its commands on its input as the wrapper feeds its
 # worker: paths are relative to op/. Output in $WORK/session.log.
-session()    { printf '%s\n' "CONNECT op/\"op\"@$SVC" "$@" "EXIT" \
+session()    { printf '%s\n' "CONNECT sys/\"$SYSPWD\"@$SVC AS SYSDBA" "$@" "EXIT" \
                  | docker exec -i -w /tmp/v4/op "$CT" sqlplus -L -S /nolog > "$WORK/session.log" 2>&1; }
 last_run()   { val "SELECT MAX(run_id) FROM anon_meta.anon_run"; }
 # results.sql for the last run, as the wrapper reads it: $WORK/results.txt.
@@ -137,7 +137,7 @@ end_parity() {
 # exit code in RC. LX_INPUT: a file in the container for its input.
 lx() {
   local name=$1; shift
-  docker exec -e ANON_SYS_PASSWORD="$SYSPWD" -e ANON_OP_PASSWORD="${LX_OP_PASSWORD:-op}" -e LX_INPUT="${LX_INPUT:-/dev/null}" \
+  docker exec -e ANON_SYS_PASSWORD="${LX_SYS_PASSWORD:-$SYSPWD}" -e LX_INPUT="${LX_INPUT:-/dev/null}" \
     -w /tmp/v4 "$CT" bash -c 'op/run_op_anonymization.sh "$@" < "$LX_INPUT"' lx "$@" > "$WORK/lx_$name.out" 2>&1
   RC=$?
 }
@@ -151,7 +151,7 @@ lx_folder() { docker exec "$CT" bash -c 'f=$(ls -d /tmp/v4/op/logs/*/ | tail -1)
 lx_start() {
   local name=$1; shift
   docker exec "$CT" bash -c 'rm -f /tmp/lx_bg.pid /tmp/lx_bg.rc /tmp/lx_bg.out' > /dev/null
-  docker exec -d -e ANON_SYS_PASSWORD="$SYSPWD" -e ANON_OP_PASSWORD=op -w /tmp/v4 "$CT" bash -c \
+  docker exec -d -e ANON_SYS_PASSWORD="$SYSPWD" -w /tmp/v4 "$CT" bash -c \
     'set -m; op/run_op_anonymization.sh "$@" > /tmp/lx_bg.out 2>&1 < /dev/null & echo $! > /tmp/lx_bg.pid; wait $!; echo $? > /tmp/lx_bg.rc' lx "$@"
   LX_BG=$name
 }
@@ -704,7 +704,8 @@ if wanted S22; then
           '@sql/21_validate_inventory.sql' '@sql/run/inventory.sql' "@sql/run/start.sql DRYRUN $on 1 n y y y" \
           '@sql/run/plan.sql' '@sql/run/count.sql'
   run_id="$(last_run)"
-  check "the session says where it is connected" "$(grep -c '^ANON_SESSION|OP|' "$WORK/session.log")" "1"
+  check "the session says where it is connected, as SYS, and that OP is there" \
+        "$(grep -c '^ANON_SESSION|SYS|' "$WORK/session.log")/$(grep -c '^ANON_OWNER|1$' "$WORK/session.log")" "1/1"
   check "the engine is installed and says its version" "$(grep -cE '^ANON_ENGINE\|VALID\|VALID\|[0-9.]+$' "$WORK/session.log")" "1"
   check "the inventory, against this database" "$(grep -cE '^ANON_INVENTORY\|831\|815\|16\|' "$WORK/session.log")" "1"
   check "start.sql opens the run" "$(grep -c "^ANON_RUN|$run_id|" "$WORK/session.log")" "1"
@@ -784,6 +785,8 @@ if wanted S23; then
 
   fresh
   lx dry --dryrun --auto; check "dry run: completed, exit code 0" "$RC" "0"
+  check "  ... logged in as SYS only: no OP password asked for or used" \
+        "$(grep -c 'connected as SYS (Oracle ' "$WORK/lx_dry.out")/$(grep -c -i 'OP password' "$WORK/lx_dry.out")" "1/0"
   check "  ... the checks, the count, what a run would change" \
         "$(grep -cE 'Every required check is met: a run can go ahead|2 of 2  Counting what a run would change|A run would change 153 rows in 11 tables' "$WORK/lx_dry.out")" "3"
   check "  ... its folder" "$(docker exec "$CT" bash -c 'ls "$(ls -d /tmp/v4/op/logs/*/ | tail -1)"' | tr '\n' ' ')" \
@@ -813,9 +816,18 @@ if wanted S23; then
   docker exec "$CT" bash -c 'printf "no\n" > /tmp/lx_no.txt'
   LX_INPUT=/tmp/lx_no.txt lx cancel --auto
   check "no at the question: NOT STARTED, exit code 1" "$RC/$(grep -c 'NOT STARTED   You did not type YES' "$WORK/lx_cancel.out")" "1/1"
-  LX_OP_PASSWORD=wrong lx badpwd --auto --force
-  check "a wrong OP password: one line, exit code 1" \
-        "$RC/$(grep -c 'the connection as OP to .* failed: ORA-01017' "$WORK/lx_badpwd.out")" "1/1"
+  LX_SYS_PASSWORD=wrong lx badpwd --auto --force
+  check "a wrong SYS password: one line, exit code 1" \
+        "$RC/$(grep -c 'the connection as SYS to .* failed: ORA-01017' "$WORK/lx_badpwd.out")" "1/1"
+  # The root of the container: SYS connects there, but OP is not there.
+  docker exec "$CT" bash -c "echo 'ORACLE_SID=${SVC%/*}/XE' >> /tmp/v4/config/anonymization.ini"
+  lx root --auto --force
+  check "the root of a container database: one line, exit code 1, nothing done" \
+        "$RC/$(grep -c 'is the root of a container database: give the alias .* that holds OP. Nothing was changed.' "$WORK/lx_root.out")/$(grep -c '^ *Metadata ' "$WORK/lx_root.out")" "1/1/0"
+  docker exec "$CT" bash -c "sed -i '\#^ORACLE_SID=${SVC%/*}/XE\$#d' /tmp/v4/config/anonymization.ini"
+  check "  ... where run/session.sql finds no OP schema" \
+        "$(printf '%s\n' "CONNECT sys/\"$SYSPWD\"@${SVC%/*}/XE AS SYSDBA" '@op/sql/run/session.sql' 'EXIT' \
+             | docker exec -i -w /tmp/v4 "$CT" sqlplus -L -S /nolog | grep -c '^ANON_OWNER|0$')" "1"
 
   # Ctrl+C - SIGINT to the process group, as a terminal sends it - while a
   # free-text statement on 600,000 rows works: the run stops after it.

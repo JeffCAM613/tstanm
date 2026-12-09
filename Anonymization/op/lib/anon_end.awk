@@ -260,7 +260,7 @@ function show_done_end(   seconds, i, note, color) {
     } else if (VERDICT == "FAIL") {
         wrapped("         ", "Client data is still present where it should have been replaced: report.html names the columns.", COLOR)
     } else if (VERDICT == "NOT VERIFIED") {
-        wrapped("         ", "The verification could not run: run sqlplus op/<password>@" TNS " @" VERIFY_TEXT ".", COLOR)
+        wrapped("         ", "The verification could not run: run sqlplus sys@" TNS " as sysdba @" VERIFY_TEXT ".", COLOR)
     }
     rule(COLOR)
     show_work_table(0)

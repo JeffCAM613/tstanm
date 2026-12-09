@@ -109,7 +109,7 @@ function Write-Rule {
     Write-Out (' ' + ('=' * ($script:Width - 1))) $Color
 }
 
-# "   Database           OPDB: connected as SYS and as OP"
+# "   Database           OPDB: connected as SYS"
 function Write-Kv {
     param([string]$Key, [string]$Value, [string]$Color = '')
     Write-Out ('   ' + $Key.PadRight(19) + $Value) $Color
@@ -1132,7 +1132,7 @@ function Show-DoneEnd {
         }
         'INCOMPLETE' { Write-Wrapped '         ' ('Nothing was found where protection was on, but ' + ($Fig.SwitchesOff -join ', ') + ' were switched off: their client data stays.') $End.Color }
         'FAIL' { Write-Wrapped '         ' 'Client data is still present where it should have been replaced: report.html names the columns.' $End.Color }
-        'NOT VERIFIED' { Write-Wrapped '         ' ('The verification could not run: run ' + 'sqlplus op/<password>@' + $State.Tns + ' @op\verify\verify_op_coverage.sql.') $End.Color }
+        'NOT VERIFIED' { Write-Wrapped '         ' ('The verification could not run: run ' + 'sqlplus sys@' + $State.Tns + ' as sysdba @op\verify\verify_op_coverage.sql.') $End.Color }
     }
     Write-Rule $End.Color
     Show-WorkTable $Fig $false

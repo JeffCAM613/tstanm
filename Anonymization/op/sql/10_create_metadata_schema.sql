@@ -55,7 +55,8 @@ END;
 GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE SEQUENCE TO anon_meta;
 
 -- ----------------------------------------------------------------------------
--- Privileges the engine needs. The engine is owned by OP and runs as OP, so it
+-- Privileges the engine needs. The engine is owned by OP and runs with OP's
+-- rights (definer rights) whoever calls it - SYS, for the wrapper - so OP
 -- must be able to read the dictionary and modify any OP table.
 -- ----------------------------------------------------------------------------
 GRANT SELECT ON sys.dba_users   TO op;
@@ -965,7 +966,7 @@ COMMIT;
 -- ----------------------------------------------------------------------------
 -- Clear the inventory, ready for the generated INSERT file to repopulate it.
 --
--- TRUNCATE, as SYS, here - deliberately, rather than DELETE as OP later.
+-- TRUNCATE here - deliberately, rather than DELETE later.
 --
 -- DELETE takes a row lock per row, generates undo, and has no timeout: if
 -- anything holds the table the statement waits forever, the run looks hung, and

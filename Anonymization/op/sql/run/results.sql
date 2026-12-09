@@ -2,7 +2,7 @@
 -- run/results - The figures of a run, for its screen and its report
 -- ============================================================================
 -- Sent by the wrapper (run_op_anonymization.bat or .sh) to its monitor
--- session (as OP) once the run has ended - and, after a run, once it has been
+-- session (as SYS) once the run has ended - and, after a run, once it has been
 -- verified. Everything the end of the run on the screen and report.html show
 -- comes from these lines.
 --

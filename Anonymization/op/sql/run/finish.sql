@@ -1,7 +1,7 @@
 -- ============================================================================
 -- run/finish - End a run that does not go on
 -- ============================================================================
--- Sent to the worker session (as OP) when the run stops between two of its
+-- Sent to the worker session (as SYS) when the run stops between two of its
 -- steps: CANCELLED when the run was not confirmed, STOPPED when Ctrl+C came
 -- before its work began. Nothing in OP has changed at that point.
 --
