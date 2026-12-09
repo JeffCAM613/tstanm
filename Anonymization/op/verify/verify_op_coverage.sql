@@ -458,6 +458,7 @@ BEGIN
       v_unk_rows NUMBER := 0;
       v_kept_cols NUMBER := 0;
       v_kept_rows NUMBER := 0;
+      v_grp      NUMBER;
       v_dom      VARCHAR2(12);
       v_has      VARCHAR2(400);
       v_in       VARCHAR2(4100);
@@ -543,7 +544,7 @@ BEGIN
          END IF;
       END judge;
    BEGIN
-      FOR r IN (SELECT table_name, column_name, category, harvest, row_scope, pipe_domain
+      FOR r IN (SELECT table_name, column_name, category, harvest, row_scope, pipe_domain, group_by
                   FROM anon_meta.anon_inventory
                  WHERE rule = 'CODE'
                  ORDER BY seq) LOOP
@@ -650,7 +651,45 @@ BEGIN
                                      ELSE 'PARTY' END;
             IF r.pipe_domain IS NULL THEN
                scan(r.table_name, r.column_name, v_dom, r.row_scope);
+               -- A value that is a party AND an account, in a group ([group:
+               -- ...]) whose other values in the column are no identifier and
+               -- no replacement at all, and two different codes or more: a
+               -- code of another kind that happens to be named like a client.
+               -- It stays (0.5.4), as the engine judged it
+               -- (resolve_mixed_groups): no review item. The data decided it,
+               -- not a reviewed inventory, so it is a note (WARN), outside the
+               -- verdict: the end screen and report.html show it.
+               v_grp := 0;
+               IF r.category = 'MIXED' AND r.group_by IS NOT NULL AND v_ambig > 0
+                  AND object_exists(r.table_name, r.group_by) THEN
+                  EXECUTE IMMEDIATE
+                     'SELECT COUNT(*) FROM op.' || r.table_name || ' t'
+                  || '  JOIN anon_meta.verify_key k ON k.key_code = t.' || r.column_name
+                  || ' WHERE k.p_old = ''Y'' AND k.a_old = ''Y'''
+                  || CASE WHEN r.row_scope IS NOT NULL THEN ' AND ' || r.row_scope END
+                  || '   AND t.' || r.group_by || ' IN'
+                  || '       (SELECT h.' || r.group_by || ' FROM op.' || r.table_name || ' h'
+                  || '          LEFT JOIN anon_meta.verify_key q ON q.key_code = h.' || r.column_name
+                  || '         WHERE h.' || r.column_name || ' IS NOT NULL'
+                  || '         GROUP BY h.' || r.group_by
+                  || '        HAVING COUNT(CASE WHEN q.key_code IS NOT NULL'
+                  || '                           AND (q.p_old IS NULL OR q.a_old IS NULL) THEN 1 END) = 0'
+                  || '           AND COUNT(DISTINCT CASE WHEN q.key_code IS NULL'
+                  || '                                    AND REGEXP_LIKE(h.' || r.column_name || ', ''[[:alnum:]]'')'
+                  || '                                   THEN h.' || r.column_name || ' END) >= 2)'
+                     INTO v_grp;
+                  v_ambig := v_ambig - v_grp;
+               END IF;
                judge(v_obj, r.category, NVL(r.harvest, 'Y') = 'Y', NVL(r.harvest, 'Y') = 'N');
+               IF v_grp > 0 THEN
+                  record('RESIDUAL', v_obj || ' [codes of another kind]', 'kept as they are', v_total, v_grp, c_warn,
+                         n(v_grp) || ' value(s) named like a party and a bank account were kept as they are: '
+                      || 'the other values of their group ([group: ' || LOWER(r.group_by) || ']) are codes of '
+                      || 'another kind, no client code. If a group lists clients after all, confirm its codes '
+                      || 'in anon_meta.confirmed_identity: a new run gives the group their kind.');
+                  say('  WARN     ' || n(v_grp) || ' value(s) of ' || v_obj || ' are named like a party and an '
+                      || 'account, in groups of codes of another kind: kept as they are');
+               END IF;
             ELSE
                -- A value may be two codes joined by | (account|entity). The
                -- values without one are read as they are; the others part by

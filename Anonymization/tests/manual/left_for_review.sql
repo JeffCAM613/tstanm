@@ -7,7 +7,10 @@
 -- a value as it is when the value is a party code AND a bank-account code
 -- and the data does not say which one is meant there:
 --   - in a MIXED column with [group: <col>], when the value's group holds
---     values of both kinds, or no other identifier;
+--     values of both kinds, or no other identifier. (Since 0.5.4, a group
+--     whose other values are no client code but two different codes or more
+--     holds codes of another kind: the value is kept as it is, as a note, no
+--     review item; an earlier version left it for review.)
 --   - in a MIXED column without [group:];
 --   - in structure.pere, when the parent has no node in its child's tree,
 --     and its text is a party node and an account node in the other trees,
@@ -31,8 +34,8 @@
 --
 --   1  the last run, how many texts are both, and what it left for review
 --   2  MIXED columns holding a value that is both: what it is on each side,
---      and the other values of its group - in its column and in the group's
---      other columns
+--      the other values of its group - in its column and in the group's
+--      other columns - and what a run of 0.5.4 does with it
 --   3  structure.pere: each parent that has no node in its child's tree and
 --      is both - what it is on each side, where it is a node, what the
 --      child's siblings on the same screen hang under, and what a run of
@@ -124,6 +127,46 @@ DECLARE
       END IF;
       RETURN v_txt;
    END sides;
+
+   -- What a run of 0.5.4 does with the values that are both in one group of
+   -- a MIXED column (p_key: the group's key, in column p_g), by the group's
+   -- other values in that column - as the engine judges them.
+   FUNCTION by_group(p_t IN VARCHAR2, p_c IN VARCHAR2, p_g IN VARCHAR2, p_key IN VARCHAR2) RETURN VARCHAR2 IS
+      v_p NUMBER;
+      v_a NUMBER;
+      v_r NUMBER;
+      v_o NUMBER;
+      v_any NUMBER;
+   BEGIN
+      IF p_key IS NULL THEN
+         RETURN 'leaves them for review: rows with no group key are never settled';
+      END IF;
+      EXECUTE IMMEDIATE
+         'SELECT COUNT(CASE WHEN d.domain = ''VALUE_P'' THEN 1 END),'
+      || '       COUNT(CASE WHEN d.domain = ''VALUE_A'' THEN 1 END),'
+      || '       COUNT(CASE WHEN m.old_code IS NULL THEN 1 END),'
+      || '       COUNT(CASE WHEN m.old_code IS NULL THEN c.new_code END),'
+      || '       COUNT(DISTINCT CASE WHEN m.old_code IS NULL AND REGEXP_LIKE(h.' || p_c || ', ''[[:alnum:]]'')'
+      || '                           THEN h.' || p_c || ' END)'
+      || '  FROM op.' || p_t || ' h'
+      || '  LEFT JOIN anon_meta.code_lookup d'
+      || '    ON d.domain IN (''VALUE_P'', ''VALUE_A'') AND d.old_code = h.' || p_c
+      || '  LEFT JOIN anon_meta.code_lookup m ON m.domain = ''AMBIGUOUS'' AND m.old_code = h.' || p_c
+      || '  LEFT JOIN (SELECT DISTINCT new_code FROM anon_meta.code_map) c ON c.new_code = h.' || p_c
+      || ' WHERE h.' || p_c || ' IS NOT NULL AND h.' || p_g || ' = :b'
+         INTO v_p, v_a, v_any, v_r, v_o USING p_key;
+      RETURN CASE
+                WHEN v_p > 0 AND v_a = 0 THEN 'gives them the party''s translation: the group''s other values are parties'
+                WHEN v_a > 0 AND v_p = 0 THEN 'gives them the account''s translation: the group''s other values are accounts'
+                WHEN v_p > 0 THEN 'leaves them for review: the group''s other values are of both kinds'
+                WHEN v_any = 0 THEN 'leaves them for review: the group has no other value'
+                WHEN v_r > 0 THEN 'leaves them for review: a value of the group is a replacement of another kind'
+                WHEN v_o >= 2 THEN 'keeps them as they are: the group''s other values are ' || v_o
+                                || ' different codes and no client code - codes of another kind (a note, no review item)'
+                WHEN v_o = 1 THEN 'leaves them for review: the group''s other values are no client code, but one code only'
+                ELSE 'leaves them for review: the group''s other values hold no letter or digit'
+             END;
+   END by_group;
 
    -- A group's key, if it is no identifier; else what it is.
    FUNCTION key_text(p_key IN VARCHAR2) RETURN VARCHAR2 IS
@@ -228,6 +271,7 @@ BEGIN
                             || CASE WHEN v_group IS NULL THEN 'grp IS NULL' ELSE 'grp = :b' END, v_group)
                    || '   (' || v_names || ')');
             END IF;
+            say('      ' || RPAD('a run of 0.5.4 ', 22, '.') || ' ' || by_group(r.t, r.c, r.g, v_group));
          END LOOP;
          CLOSE v_cur;
       END IF;

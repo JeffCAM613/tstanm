@@ -663,14 +663,26 @@ fi
 if wanted S21; then
   section "S21 part 2: what is still left for review"
   fresh; sysfile @tests/regression/fixture_part2.sql >/dev/null
-  # A breakdown of both kinds, a breakdown of nothing else, and parents that
-  # have no node in their child's tree and are a party AND an account: SHRD
-  # is a party node and an account node in other trees, DUOP a party node
-  # only, DUOA an account node only, DUON no node at all.
+  # A breakdown of both kinds, a breakdown of nothing else, breakdowns of
+  # codes of another kind (CONV_OT: SHRD among two such codes, kept; CONV_O1:
+  # one other code only; CONV_OS: two values with no letter or digit), a row
+  # with no breakdown code (never settled), and
+  # parents that have no node in their child's tree and are a party AND an
+  # account: SHRD is a party node and an account node in other trees, DUOP a
+  # party node only, DUOA an account node only, DUON no node at all.
   sysrun "INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (14, 'CONV_MX', 'CPTC');
           INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (15, 'CONV_MX', 'BKONLY');
           INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (16, 'CONV_MX', 'SHRD');
           INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (17, 'CONV_SH', 'SHRD');
+          INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (18, 'CONV_OT', 'SHRD');
+          INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (19, 'CONV_OT', 'ABC1');
+          INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (20, 'CONV_OT', 'ABC2');
+          INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (21, 'CONV_O1', 'SHRD');
+          INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (22, 'CONV_O1', 'ABC3');
+          INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (23, 'CONV_OS', 'SHRD');
+          INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (24, 'CONV_OS', '*');
+          INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (25, 'CONV_OS', '-');
+          INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (26, NULL, 'SHRD');
           INSERT INTO op.structure (code, structure, ecran, pere) VALUES ('ORPH', 'Divers', 'w_autre', 'SHRD');
           INSERT INTO op.tiers (code, flag_portefeuille, flag_pp) VALUES ('DUOP', 'N', 'N');
           INSERT INTO op.tiers (code, flag_portefeuille, flag_pp) VALUES ('DUOA', 'N', 'N');
@@ -698,19 +710,24 @@ if wanted S21; then
                                   AND run_id = (SELECT MAX(run_id) FROM anon_meta.anon_run)) || '/'
                            || (SELECT new_code FROM anon_meta.identity_plan WHERE domain = 'ACCOUNT' AND old_code = 'DUOA'
                                   AND run_id = (SELECT MAX(run_id) FROM anon_meta.anon_run)) FROM dual"; }
-  expected_review='structure.pere[parentnotinitstree,partyANDaccount]:2,ventiler_compte.valeur_1[partyANDaccount]:2'
+  expected_review='structure.pere[parentnotinitstree,partyANDaccount]:2,ventiler_compte.valeur_1[partyANDaccount]:5'
+  kept_line() { grep -cE 'ventiler_compte[.]valeur_1 \[party AND account, kept\] +KEPT +1 rows: their group holds codes of another kind' "$WORK/last.log"; }
 
   run DRYRUN "y y y y y" "y y y y y" "y y y y y" y; check "dry run completes" "$RC" "0"
   check "dry run: two settled by their breakdown, the rest for review" \
         "$(val "SELECT rows_affected FROM anon_meta.anon_step_log WHERE object_name = 'ventiler_compte.valeur_1 [party AND account, by group]'
                 AND run_id = (SELECT MAX(run_id) FROM anon_meta.anon_run)")/$(reviewed)" "2/$expected_review"
   check "  ... and two parents settled by their nodes in the other trees" "$(by_nodes)" "DRYRUN:2"
+  check "  ... and one value kept: its breakdown holds codes of another kind" "$(kept_line)" "1"
   run_all_on; check "EXECUTE completes" "$RC" "0"
   check "  ... the same items left for review" "$(reviewed)" "$expected_review"
-  check "  ... the same two parents settled" "$(by_nodes)" "OK:2"
-  check "a breakdown of both kinds, and one of nothing else: left as they are" \
-        "$(val "SELECT LISTAGG(id || '=' || valeur_1, ',') WITHIN GROUP (ORDER BY id) FROM op.ventiler_compte WHERE id IN (16, 17)")" \
-        "16=SHRD,17=SHRD"
+  check "  ... the same two parents settled, the same value kept" "$(by_nodes)/$(kept_line)" "OK:2/1"
+  check "a breakdown of both kinds, one of nothing else, one with one other code only, one of no codes, none: left as they are" \
+        "$(val "SELECT LISTAGG(id || '=' || valeur_1, ',') WITHIN GROUP (ORDER BY id) FROM op.ventiler_compte WHERE id IN (16, 17, 21, 23, 26)")" \
+        "16=SHRD,17=SHRD,21=SHRD,23=SHRD,26=SHRD"
+  check "a value among two codes of another kind in its breakdown: kept as it is, with them" \
+        "$(val "SELECT LISTAGG(id || '=' || valeur_1, ',') WITHIN GROUP (ORDER BY id) FROM op.ventiler_compte WHERE id BETWEEN 18 AND 20")" \
+        "18=SHRD,19=ABC1,20=ABC2"
   check "a parent with no node in its child's tree, a party AND an account, nodes of both kinds or none: left as it is" \
         "$(val "SELECT LISTAGG(code || '=' || pere, ',') WITHIN GROUP (ORDER BY code) FROM op.structure WHERE code IN ('ORPH', 'ORPHN')")" \
         "ORPH=SHRD,ORPHN=DUON"
@@ -723,7 +740,8 @@ if wanted S21; then
                    AND p.code NOT IN ('DUOP', 'DUOA')")" "2"
   check "the breakdowns of one kind are still settled" \
         "$(val "SELECT COUNT(*) FROM op.ventiler_compte WHERE id IN (11, 13) AND valeur_1 <> 'SHRD'")" "2"
-  verify; check "verification: REVIEW REQUIRED" "$RC" "3"
+  kept_info() { grep -c 'WARN     1 value(s) of ventiler_compte.valeur_1 are named like a party and an account, in groups of codes of another kind: kept as they are' "$WORK/verify.log"; }
+  verify; check "verification: REVIEW REQUIRED, and the kept value is a note" "$RC/$(kept_info)" "3/1"
 
   # A copy an earlier version left for review: a new run on it settles the
   # parent, with the translation its node got in the earlier run.
@@ -733,6 +751,16 @@ if wanted S21; then
   check "  ... and settles that parent, as its node was" "$(by_nodes)/$(orphans)" "OK:1/$settled"
   check "  ... the rest is still left for review" "$(reviewed)" "$expected_review"
   verify; check "  ... verification: REVIEW REQUIRED" "$RC" "3"
+
+  # The review items taken out: what is left is the value kept among codes of
+  # another kind, and the verification passes - it reads the data, not the run.
+  sysrun "DELETE FROM op.ventiler_compte WHERE id IN (16, 17, 21, 23, 26);
+          DELETE FROM op.structure WHERE code IN ('ORPH', 'ORPHN');
+          COMMIT;"
+  verify; check "with only the kept value left: verification PASS, and the value is named as kept" "$RC/$(kept_info)" "0/1"
+  check "  ... as a note for the end screen and report.html, outside the verdict" \
+        "$(val "SELECT status || ':' || bad_rows FROM anon_meta.verify_result
+                 WHERE check_name = 'ventiler_compte.valeur_1 [codes of another kind]'")" "WARN:1"
 fi
 
 # --- S22 --------------------------------------------------------------------------

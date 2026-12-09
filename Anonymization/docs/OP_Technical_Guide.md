@@ -1,6 +1,6 @@
 # OP Anonymization - Technical Guide
 
-**KTP Payment Factory - OP schema - version 0.5.3**
+**KTP Payment Factory - OP schema - version 0.5.4**
 
 Everything needed to understand, operate, maintain and extend the tool. For the shorter
 run-it-and-go instructions, read the *OP Anonymization - User Guide*.
@@ -134,7 +134,7 @@ Bracketed words in the notes field, parsed by `21_validate_inventory.sql` into c
 |---|---|---|
 | `[no-harvest]` | `CODE,PARTY` or `CODE,BANK_ACCOUNT` | The column holds other codes too (a BBAN, an IBAN, a condition code): a value that is no identity stays as it is, and is not captured as the code of a deleted master (section 4) |
 | `[only-where: <col> in <table>.<col> where <col> = <value>]` | `CODE` | Only the rows whose `<col>` names a `<table>` row with that value hold identifiers; the others are not renamed, read or checked |
-| `[group: <col>]` | `CODE,MIXED` | Rows with the same `<col>` hold one kind of code: a value that is a party AND an account takes the kind of its group's other values |
+| `[group: <col>]` | `CODE,MIXED` | Rows with the same `<col>` hold one kind of code: a value that is a party AND an account takes the kind of its group's other values (section 7, "Left for review") |
 | `[folders: <tree> ...]` | - | Retired, and refused: a folder row - a row with no screen - is configuration and keeps its code and its label |
 
 A misspelt option, or one on the wrong kind of column, stops the run before anything changes.
@@ -343,6 +343,21 @@ Values whose role the data does not settle are left as they are and logged `REVI
 is a party AND an account in a `MIXED` column (unless its group settles it), a parent with no node in
 its child's tree that is both (unless its text's nodes in the other trees settle it). They are client
 values still in place: the verification says REVIEW REQUIRED while they remain.
+
+A `MIXED` column with `[group: <col>]` (a breakdown, say) is read group by group, in that column:
+
+| The group's other values | A value that is a party AND an account |
+|---|---|
+| parties (originals or replacements), no account | takes the party's translation |
+| accounts, no party | takes the account's translation |
+| both kinds | left for review |
+| no client code, no replacement, and two different codes or more (0.5.4) | codes of another kind - a classification, say - with a value that happens to be named like a client: kept as it is, no review item. The run log says `KEPT`; the verification notes it (WARN, outside the verdict, on the end screen and in `report.html`) |
+| no client code, and one code only, or none, or only values with no letter or digit | left for review: one value could be a default entry next to a client code |
+| (the row has no group key) | left for review |
+
+If a group of kept values lists clients after all - client codes the run does not know, a deleted
+client's say - confirm those codes in `anon_meta.confirmed_identity`: a new run gives the group
+their kind.
 `tests/manual/left_for_review.sql` shows what the data around each one says.
 
 ---

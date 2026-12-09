@@ -142,7 +142,8 @@ values. EPF had not started on that copy: it was refused before anything changed
   a coincidence. That is a site decision, not a tool change: a row in the server's
   `inventory_op_custom.csv` repeats the shipped MIXED row with `[only-if: code not in (<that
   breakdown>)]`, so its rows stay as they are (a site row replaces every shipped row of its
-  column). Given to the user in the chat; not in the repo.
+  column). Given to the user in the chat; not in the repo. **Replaced by OP 0.5.4's general rule
+  (next section): the site row is no longer needed.**
 - **EPF: required check 20 (KNOWN_KEYS) not met.** `payment_additional_info` had values under the
   key `PAYMENT_NATURE`, which no inventory row named: `DOM` and `INT`, the nature of the payment
   (domestic or international). **EPF 0.9.2** keeps it, with the ISO 20022 codes: the key is in the
@@ -176,10 +177,51 @@ Tests:
 - The Technical Guide still documented `[folders: ...]`, which the validator refuses since
   5e6f010: corrected (the example row, the options table, the structure paragraph).
 
+## A breakdown of codes of another kind: OP 0.5.4
+
+The user preferred a general rule to a site row for each such breakdown. OP 0.5.4 has one
+(`resolve_mixed_groups` in the engine):
+
+- **The rule.** In a `MIXED` column with `[group: <col>]`, a value that is a party AND an account,
+  in a group whose other values in the column are no client code and no replacement, and two
+  different codes or more, is a code of another kind that happens to be named like a client. It
+  stays as it is, and is no review item. The run log says `KEPT` with its rows. Nothing changes,
+  so no step is logged: the live line and the figures stay as they were.
+- **Still left for review:**
+  - a group of both kinds;
+  - a group with one other code only: one value could be a default entry next to a client code;
+  - a group with no other value, or only values with no letter or digit;
+  - a row with no group key.
+- **The verification** judges it the same way, from the data. Those values are no longer counted
+  as REVIEW: each such column gets a note (WARN, outside the verdict). The end screen lists the
+  note under "Good to know", and report.html shows it on that column.
+  - It is shown because the data decided it, not a reviewed inventory row. A group listing
+    clients the run does not know (deleted ones) would look the same.
+  - Then confirm those codes in `anon_meta.confirmed_identity`, and a new run gives the group
+    their kind.
+- **The helper** now prints, for each group, what a run of 0.5.4 does with it.
+- **On the copy:** the breakdown's other values are classification codes, none a client code, so
+  0.5.4 should keep the value. The new helper line says so before any run ("a run of 0.5.4 ...
+  keeps them as they are"). The site row is not needed; remove it from the server's
+  `inventory_op_custom.csv` if it was added (with it, those rows are simply out of scope).
+
+Tests:
+- **S21:** five new breakdown rows in `ventiler_compte.valeur_1`:
+  - the both-value among two codes of another kind: kept, in the dry run and in EXECUTE, with
+    the `KEPT` line;
+  - the both-value with one other code only, with two values that have no letter or digit, and
+    in a row with no breakdown code: left for review.
+  The verification says REVIEW REQUIRED with the kept value as a note. With the review items
+  deleted, it says PASS and still notes the kept value (WARN, 1 row). 20 checks, 4 of them new.
+- **The full suite:** 738 passed, 0 failed (734 before, plus S21's four).
+- **The zip:** `Anonymization_0.5.4.zip` (OP 0.5.4, EPF 0.9.2), 93 files, byte for byte those of
+  the tree (plus the two `.keep`): the same files as 0.5.3's tested zip.
+- **The helper:** every verdict line was checked on S21's state, with no client code printed.
+
 ## Left before the release
 
-- On that copy: OP 0.5.3 again (on the same copy: it keeps every translation), with the site row
-  of the breakdown in the server's `inventory_op_custom.csv`; then EPF 0.9.2.
+- On that copy: OP 0.5.4 again (on the same copy: it keeps every translation), with no site row;
+  then EPF 0.9.2.
 - The user's clean-up after the tests: the old `epf/sql` scripts, `epf/reference op wrapper
   script/` and the unofficial docs. None of them are in the zip.
 

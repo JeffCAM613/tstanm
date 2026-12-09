@@ -71,7 +71,7 @@ CREATE OR REPLACE PACKAGE op.anon_engine AS
 
    -- The version of the tool. Recorded with every run (anon_run.tool_version)
    -- and shown on its screen and in its report.
-   c_version CONSTANT VARCHAR2(10) := '0.5.3';
+   c_version CONSTANT VARCHAR2(10) := '0.5.4';
 
    -- Prefixes for generated identifiers, one per category. X_ is a party
    -- whose category the data cannot establish.
@@ -3653,27 +3653,82 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
    -- A MIXED value that is a party AND an account, in a column whose rows
    -- form groups of one kind ([group: col] - a breakdown code, say): it takes
    -- the kind of its group's other values, an original or a replacement. A
-   -- group whose other values are of both kinds, or of none, cannot say: those
-   -- rows are left for review. Only a table: a view has no ROWID to merge on.
+   -- group whose other values are of both kinds cannot say: those rows are
+   -- left for review. A group whose other values in the column hold no
+   -- identifier at all - no party, no account, no replacement - but two
+   -- different codes or more holds codes of another kind (0.5.4): the value
+   -- is one of them, a code that happens to be named like a client, and stays
+   -- as it is; it is no review item. The verifier judges it the same way. A
+   -- group with one other code only, or none, cannot say: one value could be
+   -- a default entry (ALL, say) next to a client code. Rows with no group key
+   -- are never settled. Only a table is changed: a view has no ROWID to merge
+   -- on.
    PROCEDURE resolve_mixed_groups(p_table IN VARCHAR2, p_column IN VARCHAR2, p_group IN VARCHAR2,
                                   p_scope IN VARCHAR2, p_object IN VARCHAR2) IS
       v_start  NUMBER := DBMS_UTILITY.GET_TIME;
+      v_kind   VARCHAR2(4000);
       v_pick   VARCHAR2(4000);
+      v_review VARCHAR2(8000);
       v_rows   NUMBER;
       v_x      NUMBER;
+      v_kept   NUMBER;
       v_n      NUMBER;
       v_x_like VARCHAR2(20) := REPLACE(c_prefix_unclassified, '_', '\_') || '%';
       c_set    CONSTANT VARCHAR2(200) :=
          'SELECT l.old_code FROM anon_meta.code_lookup l WHERE l.domain = ''AMBIGUOUS''';
       c_why    CONSTANT VARCHAR2(400) :=
          'values that are both a party and a bank-account identifier, in a group whose other values '
-      || 'are of both kinds or of none - left unchanged; a reviewed decision is needed';
+      || 'are of both kinds, or are no identifier and fewer than two codes - left unchanged; '
+      || 'a reviewed decision is needed';
    BEGIN
       SELECT COUNT(*) INTO v_n FROM all_tables WHERE owner = 'OP' AND table_name = UPPER(p_table);
-      IF v_n = 0 OR NOT column_exists(p_table, p_group) OR NOT any_on(g_id, categories) THEN
+      IF NOT column_exists(p_table, p_group) THEN
          count_review(p_table, p_column, c_set, p_scope, p_object || ' [party AND account]',
-                      c_why || CASE WHEN v_n > 0 AND NOT column_exists(p_table, p_group)
+                      c_why || CASE WHEN v_n > 0
                                     THEN ' ([group: ' || LOWER(p_group) || '] names no column here)' END);
+         RETURN;
+      END IF;
+
+      -- Each group, with the one kind of its other values in the column:
+      -- PARTY, ACCOUNT, OTHER (codes of another kind) or NULL (both kinds, or
+      -- too little to say). The values that are both say nothing.
+      v_kind :=
+         'SELECT h.' || p_group || ' AS grp,'
+      || '       CASE WHEN COUNT(CASE WHEN d.domain = ''VALUE_P'' THEN 1 END) > 0'
+      || '             AND COUNT(CASE WHEN d.domain = ''VALUE_A'' THEN 1 END) = 0 THEN ''PARTY'''
+      || '            WHEN COUNT(CASE WHEN d.domain = ''VALUE_A'' THEN 1 END) > 0'
+      || '             AND COUNT(CASE WHEN d.domain = ''VALUE_P'' THEN 1 END) = 0 THEN ''ACCOUNT'''
+      || '            WHEN COUNT(d.domain) = 0 AND COUNT(CASE WHEN m.old_code IS NULL THEN c.new_code END) = 0'
+      || '             AND COUNT(DISTINCT CASE WHEN m.old_code IS NULL'
+      || '                                      AND REGEXP_LIKE(h.' || p_column || ', ''[[:alnum:]]'')'
+      || '                                     THEN h.' || p_column || ' END) >= 2 THEN ''OTHER'''
+      || '       END AS dom'
+      || '  FROM op.' || p_table || ' h'
+      || '  LEFT JOIN anon_meta.code_lookup d'
+      || '    ON d.domain IN (''VALUE_P'', ''VALUE_A'') AND d.old_code = h.' || p_column
+      || '  LEFT JOIN anon_meta.code_lookup m ON m.domain = ''AMBIGUOUS'' AND m.old_code = h.' || p_column
+      || '  LEFT JOIN (SELECT DISTINCT new_code FROM anon_meta.code_map) c ON c.new_code = h.' || p_column
+      || ' WHERE h.' || p_column || ' IS NOT NULL'
+      || ' GROUP BY h.' || p_group;
+
+      -- The values of a group of codes of another kind stay: no review item.
+      v_review := CASE WHEN p_scope IS NOT NULL THEN p_scope || ' AND ' END
+               || 'NOT EXISTS (SELECT 1 FROM (' || v_kind || ') o'
+               || ' WHERE o.grp = t.' || p_group || ' AND o.dom = ''OTHER'')';
+      EXECUTE IMMEDIATE
+         'SELECT COUNT(*) FROM op.' || p_table || ' t'
+      || ' WHERE t.' || p_column || ' IN (' || c_set || ')'
+      || CASE WHEN p_scope IS NOT NULL THEN ' AND ' || p_scope END
+      || '   AND EXISTS (SELECT 1 FROM (' || v_kind || ') o'
+      || '                WHERE o.grp = t.' || p_group || ' AND o.dom = ''OTHER'')'
+         INTO v_kept;
+      IF v_kept > 0 THEN
+         say('    ' || RPAD(SUBSTR(p_object || ' [party AND account, kept]', 1, 60), 62) || RPAD('KEPT', 10)
+             || TO_CHAR(v_kept, 'FM999,999,999') || ' rows: their group holds codes of another kind');
+      END IF;
+
+      IF v_n = 0 OR NOT any_on(g_id, categories) THEN
+         count_review(p_table, p_column, c_set, v_review, p_object || ' [party AND account]', c_why);
          RETURN;
       END IF;
 
@@ -3681,16 +3736,7 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
       v_pick :=
          'SELECT t.ROWID AS rid, l.new_code'
       || '  FROM op.' || p_table || ' t'
-      || '  JOIN (SELECT h.' || p_group || ' AS grp,'
-      || '               CASE WHEN COUNT(CASE WHEN d.domain = ''VALUE_P'' THEN 1 END) > 0'
-      || '                     AND COUNT(CASE WHEN d.domain = ''VALUE_A'' THEN 1 END) = 0 THEN ''PARTY'''
-      || '                    WHEN COUNT(CASE WHEN d.domain = ''VALUE_A'' THEN 1 END) > 0'
-      || '                     AND COUNT(CASE WHEN d.domain = ''VALUE_P'' THEN 1 END) = 0 THEN ''ACCOUNT'''
-      || '               END AS dom'
-      || '          FROM op.' || p_table || ' h'
-      || '          JOIN anon_meta.code_lookup d'
-      || '            ON d.domain IN (''VALUE_P'', ''VALUE_A'') AND d.old_code = h.' || p_column
-      || '         GROUP BY h.' || p_group || ') g ON g.grp = t.' || p_group
+      || '  JOIN (' || v_kind || ') g ON g.grp = t.' || p_group || ' AND g.dom IN (''PARTY'', ''ACCOUNT'')'
       || '  JOIN anon_meta.code_lookup l ON l.domain = g.dom AND l.old_code = t.' || p_column
       || ' WHERE t.' || p_column || ' IN (' || c_set || ')'
       || CASE WHEN p_scope IS NOT NULL THEN ' AND ' || p_scope END;
@@ -3706,7 +3752,7 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
                      elapsed_ms(v_start), NULL, v_x);
             report(p_object || ' [party AND account, by group]', 'DRYRUN', v_rows, v_x);
          END IF;
-         count_review(p_table, p_column, c_set, p_scope, p_object || ' [party AND account]', c_why, v_rows);
+         count_review(p_table, p_column, c_set, v_review, p_object || ' [party AND account]', c_why, v_rows);
          RETURN;
       END IF;
 
@@ -3720,7 +3766,7 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
                   elapsed_ms(v_start), NULL, v_x);
          report(p_object || ' [party AND account, by group]', 'OK', v_rows, v_x);
       END IF;
-      count_review(p_table, p_column, c_set, p_scope, p_object || ' [party AND account]', c_why);
+      count_review(p_table, p_column, c_set, v_review, p_object || ' [party AND account]', c_why);
 
    EXCEPTION
       WHEN OTHERS THEN

@@ -106,8 +106,11 @@
 #                  named here.
 #   [group: <col>] CODE,MIXED. Rows with the same <col> hold one kind of code:
 #                  a value that is a party AND an account takes the kind of its
-#                  group's other values. A group of both kinds, or of none, is
-#                  left for review.
+#                  group's other values. A group whose other values are no
+#                  client code but two different codes or more holds codes of
+#                  another kind: the value stays as it is, noted, no review
+#                  item. A group of both kinds, or with one other code or
+#                  none, is left for review.
 # A misspelt option, or one on the wrong kind of column, stops the run before
 # anything changes. A site changes a column's options by repeating its line in
 # inventory_op_custom.csv.
