@@ -1,4 +1,4 @@
-# OP Anonymization 0.5.2
+# OP Anonymization 0.5.3
 
 Anonymizes client-identifying data in the OP schema of a KTP Payment Factory Oracle database, so
 that a copy of a production instance can be used for development, testing and support without

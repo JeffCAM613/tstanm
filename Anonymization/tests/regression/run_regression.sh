@@ -663,33 +663,76 @@ fi
 if wanted S21; then
   section "S21 part 2: what is still left for review"
   fresh; sysfile @tests/regression/fixture_part2.sql >/dev/null
-  # A breakdown of both kinds, a breakdown of nothing else, and a parent that
-  # has no node in its child's tree and is a party AND an account.
+  # A breakdown of both kinds, a breakdown of nothing else, and parents that
+  # have no node in their child's tree and are a party AND an account: SHRD
+  # is a party node and an account node in other trees, DUOP a party node
+  # only, DUOA an account node only, DUON no node at all.
   sysrun "INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (14, 'CONV_MX', 'CPTC');
           INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (15, 'CONV_MX', 'BKONLY');
           INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (16, 'CONV_MX', 'SHRD');
           INSERT INTO op.ventiler_compte (id, code, valeur_1) VALUES (17, 'CONV_SH', 'SHRD');
           INSERT INTO op.structure (code, structure, ecran, pere) VALUES ('ORPH', 'Divers', 'w_autre', 'SHRD');
+          INSERT INTO op.tiers (code, flag_portefeuille, flag_pp) VALUES ('DUOP', 'N', 'N');
+          INSERT INTO op.tiers (code, flag_portefeuille, flag_pp) VALUES ('DUOA', 'N', 'N');
+          INSERT INTO op.tiers (code, flag_portefeuille, flag_pp) VALUES ('DUON', 'N', 'N');
+          INSERT INTO op.compte_banque (code, flag_gere) VALUES ('DUOP', 'O');
+          INSERT INTO op.compte_banque (code, flag_gere) VALUES ('DUOA', 'O');
+          INSERT INTO op.compte_banque (code, flag_gere) VALUES ('DUON', 'O');
+          INSERT INTO op.structure (code, structure, ecran, pere) VALUES ('DUOP', 'Entite', 'w_tiers', NULL);
+          INSERT INTO op.structure (code, structure, ecran, pere) VALUES ('DUOA', 'Compte', 'w_compte_banque', 'ENTN');
+          INSERT INTO op.structure (code, structure, ecran, pere) VALUES ('ORPHP', 'Divers', 'w_autre', 'DUOP');
+          INSERT INTO op.structure (code, structure, ecran, pere) VALUES ('ORPHA', 'Divers', 'w_autre', 'DUOA');
+          INSERT INTO op.structure (code, structure, ecran, pere) VALUES ('ORPHN', 'Divers', 'w_autre', 'DUON');
           COMMIT;"
   reviewed() { val "SELECT LISTAGG(object_name || ':' || rows_affected, ',') WITHIN GROUP (ORDER BY object_name)
                     FROM anon_meta.anon_step_log WHERE status = 'REVIEW'
                      AND run_id = (SELECT MAX(run_id) FROM anon_meta.anon_run)"; }
-  expected_review='structure.pere[parentnotinitstree,partyANDaccount]:1,ventiler_compte.valeur_1[partyANDaccount]:2'
+  by_nodes() { val "SELECT NVL(MAX(status || ':' || rows_affected), 'none') FROM anon_meta.anon_step_log
+                    WHERE object_name = 'structure.pere [parent not in its tree, by its nodes]'
+                      AND run_id = (SELECT MAX(run_id) FROM anon_meta.anon_run)"; }
+  # What the parents of ORPHP and ORPHA are, and what the party DUOP and the
+  # account DUOA become.
+  orphans() { val "SELECT (SELECT pere FROM op.structure WHERE code = 'ORPHP') || '/'
+                       || (SELECT pere FROM op.structure WHERE code = 'ORPHA') FROM dual"; }
+  their_nodes() { val "SELECT (SELECT new_code FROM anon_meta.identity_plan WHERE domain = 'PARTY' AND old_code = 'DUOP'
+                                  AND run_id = (SELECT MAX(run_id) FROM anon_meta.anon_run)) || '/'
+                           || (SELECT new_code FROM anon_meta.identity_plan WHERE domain = 'ACCOUNT' AND old_code = 'DUOA'
+                                  AND run_id = (SELECT MAX(run_id) FROM anon_meta.anon_run)) FROM dual"; }
+  expected_review='structure.pere[parentnotinitstree,partyANDaccount]:2,ventiler_compte.valeur_1[partyANDaccount]:2'
 
   run DRYRUN "y y y y y" "y y y y y" "y y y y y" y; check "dry run completes" "$RC" "0"
   check "dry run: two settled by their breakdown, the rest for review" \
         "$(val "SELECT rows_affected FROM anon_meta.anon_step_log WHERE object_name = 'ventiler_compte.valeur_1 [party AND account, by group]'
                 AND run_id = (SELECT MAX(run_id) FROM anon_meta.anon_run)")/$(reviewed)" "2/$expected_review"
+  check "  ... and two parents settled by their nodes in the other trees" "$(by_nodes)" "DRYRUN:2"
   run_all_on; check "EXECUTE completes" "$RC" "0"
   check "  ... the same items left for review" "$(reviewed)" "$expected_review"
+  check "  ... the same two parents settled" "$(by_nodes)" "OK:2"
   check "a breakdown of both kinds, and one of nothing else: left as they are" \
         "$(val "SELECT LISTAGG(id || '=' || valeur_1, ',') WITHIN GROUP (ORDER BY id) FROM op.ventiler_compte WHERE id IN (16, 17)")" \
         "16=SHRD,17=SHRD"
-  check "a parent with no node in its child's tree, a party AND an account: left as it is" \
-        "$(val "SELECT pere FROM op.structure WHERE code = 'ORPH'")" "SHRD"
+  check "a parent with no node in its child's tree, a party AND an account, nodes of both kinds or none: left as it is" \
+        "$(val "SELECT LISTAGG(code || '=' || pere, ',') WITHIN GROUP (ORDER BY code) FROM op.structure WHERE code IN ('ORPH', 'ORPHN')")" \
+        "ORPH=SHRD,ORPHN=DUON"
+  settled="$(orphans)"
+  check "one that is a party node only, or an account node only, elsewhere: that kind's translation" \
+        "$settled" "$(their_nodes)"
+  check "  ... the one its node has" \
+        "$(val "SELECT COUNT(*) FROM op.structure c JOIN op.structure p ON p.code = c.pere
+                 WHERE c.code IN ('ORPHP', 'ORPHA') AND p.ecran IN ('w_tiers', 'w_compte_banque')
+                   AND p.code NOT IN ('DUOP', 'DUOA')")" "2"
   check "the breakdowns of one kind are still settled" \
         "$(val "SELECT COUNT(*) FROM op.ventiler_compte WHERE id IN (11, 13) AND valeur_1 <> 'SHRD'")" "2"
   verify; check "verification: REVIEW REQUIRED" "$RC" "3"
+
+  # A copy an earlier version left for review: a new run on it settles the
+  # parent, with the translation its node got in the earlier run.
+  sysrun "UPDATE op.structure SET pere = 'DUOP' WHERE code = 'ORPHP';
+          COMMIT;"
+  run_all_on; check "a new run on a copy an earlier version left for review completes" "$RC" "0"
+  check "  ... and settles that parent, as its node was" "$(by_nodes)/$(orphans)" "OK:1/$settled"
+  check "  ... the rest is still left for review" "$(reviewed)" "$expected_review"
+  verify; check "  ... verification: REVIEW REQUIRED" "$RC" "3"
 fi
 
 # --- S22 --------------------------------------------------------------------------

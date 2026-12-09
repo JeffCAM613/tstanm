@@ -1,6 +1,6 @@
 # OP Anonymization - Technical Guide
 
-**KTP Payment Factory - OP schema - version 0.5.2**
+**KTP Payment Factory - OP schema - version 0.5.3**
 
 Everything needed to understand, operate, maintain and extend the tool. For the shorter
 run-it-and-go instructions, read the *OP Anonymization - User Guide*.
@@ -96,7 +96,7 @@ are rows of a second CSV, loaded the same way.
 
 ```csv
 table_name,column_name,rule,category,source,notes
-structure,code,CODE,NODE_ROLE,BASE,[folders: Entite Compte Tiers Compta Compta_Ato] ...
+structure,code,CODE,NODE_ROLE,BASE,Only w_tiers and w_compte_banque nodes are renamed ...
 compte_regle,compte,CODE,BANK_ACCOUNT,BASE,
 histo_operation,description,NULL_OUT,NONE,BASE,
 ```
@@ -135,7 +135,7 @@ Bracketed words in the notes field, parsed by `21_validate_inventory.sql` into c
 | `[no-harvest]` | `CODE,PARTY` or `CODE,BANK_ACCOUNT` | The column holds other codes too (a BBAN, an IBAN, a condition code): a value that is no identity stays as it is, and is not captured as the code of a deleted master (section 4) |
 | `[only-where: <col> in <table>.<col> where <col> = <value>]` | `CODE` | Only the rows whose `<col>` names a `<table>` row with that value hold identifiers; the others are not renamed, read or checked |
 | `[group: <col>]` | `CODE,MIXED` | Rows with the same `<col>` hold one kind of code: a value that is a party AND an account takes the kind of its group's other values |
-| `[folders: <tree> ...]` | `structure.code` | The structure trees whose folder rows - rows with no screen - are named after clients |
+| `[folders: <tree> ...]` | - | Retired, and refused: a folder row - a row with no screen - is configuration and keeps its code and its label |
 
 A misspelt option, or one on the wrong kind of column, stops the run before anything changes.
 
@@ -328,18 +328,22 @@ ended, however it ended (both through the SYS session, recorded in `report.txt`)
 
 `structure` holds party nodes, account nodes and folders, in several trees (`structure.structure`).
 A node is renamed by its screen: an account node with its account's translation, a party node with
-its party's. A folder row - a row with no screen - of a tree listed by `[folders: ...]` is renamed
-when its code is a client identifier (the party's translation first, else the account's). Any other
-node keeps its code. A child's `pere` takes exactly what its parent node in the **same tree** became,
-so a parent and its children cannot disagree. A `pere` with no node in its child's tree takes the
-translation of the one domain its text belongs to, and is left for review when it is both.
+its party's. A folder row - a row with no screen - is configuration, even one named after a client:
+it keeps its code and its label. Any other node keeps its code. A child's `pere` takes exactly what
+its parent node in the **same tree** became, so a parent and its children cannot disagree. A `pere`
+with no node in its child's tree takes the translation of the one domain its text belongs to. One
+that is both a party and an account takes the kind of its text's nodes in the other trees (0.5.3):
+all party nodes, the party's translation; all account nodes, the account's - the one those nodes
+got. It is left for review when its text is a node of both kinds, or of neither. Nodes on other
+screens do not count.
 
 ### Left for review
 
 Values whose role the data does not settle are left as they are and logged `REVIEW` - a value that
 is a party AND an account in a `MIXED` column (unless its group settles it), a parent with no node in
-its child's tree that is both. They are client values still in place: the verification says REVIEW
-REQUIRED while they remain.
+its child's tree that is both (unless its text's nodes in the other trees settle it). They are client
+values still in place: the verification says REVIEW REQUIRED while they remain.
+`tests/manual/left_for_review.sql` shows what the data around each one says.
 
 ---
 

@@ -9,7 +9,11 @@
 --   - in a MIXED column with [group: <col>], when the value's group holds
 --     values of both kinds, or no other identifier;
 --   - in a MIXED column without [group:];
---   - in structure.pere, when the parent has no node in its child's tree.
+--   - in structure.pere, when the parent has no node in its child's tree,
+--     and its text is a party node and an account node in the other trees,
+--     or neither. (Since 0.5.3, a run gives a parent whose text is a node of
+--     one kind only the translation of that kind; an earlier version left it
+--     for review too, and a new run on that copy settles it.)
 -- For each, this prints what the data around it says, to decide what it is.
 -- Every result is a kind, a count, a category, a screen or a structure name:
 -- no identifier is printed, so the output can be shared. A group is named
@@ -30,8 +34,9 @@
 --      and the other values of its group - in its column and in the group's
 --      other columns
 --   3  structure.pere: each parent that has no node in its child's tree and
---      is both - what it is on each side, where it is a node, and what the
---      child's siblings on the same screen hang under
+--      is both - what it is on each side, where it is a node, what the
+--      child's siblings on the same screen hang under, and what a run of
+--      0.5.3 does with it
 -- ============================================================================
 
 SET SERVEROUTPUT ON SIZE UNLIMITED FORMAT WRAPPED
@@ -55,6 +60,8 @@ DECLARE
    v_names   VARCHAR2(4000);
    v_where   VARCHAR2(400);
    v_line    VARCHAR2(4000);
+   v_np      NUMBER;
+   v_na      NUMBER;
 
    c_both    CONSTANT VARCHAR2(100) :=
       '(SELECT old_code FROM anon_meta.code_lookup WHERE domain = ''AMBIGUOUS'')';
@@ -267,6 +274,22 @@ BEGIN
                  AND s.ROWID <> ch.rid
                GROUP BY CASE WHEN n.kind IS NULL THEN 'no node' ELSE LOWER(n.kind) || ' node' END);
       say('    its siblings hang on . ' || v_line);
+
+      -- What a run of 0.5.3 or later does with it: the kind of its text's
+      -- nodes, read from op.structure (a node renamed by the run is found by
+      -- its replacement).
+      SELECT COUNT(CASE WHEN x.ecran = 'w_tiers' AND x.code IN (ch.pere, p.new_code) THEN 1 END),
+             COUNT(CASE WHEN x.ecran = 'w_compte_banque' AND x.code IN (ch.pere, b.new_code) THEN 1 END)
+        INTO v_np, v_na
+        FROM op.structure x
+        LEFT JOIN anon_meta.code_lookup p ON p.domain = 'PARTY' AND p.old_code = ch.pere
+        LEFT JOIN anon_meta.code_lookup b ON b.domain = 'ACCOUNT' AND b.old_code = ch.pere
+       WHERE x.ecran IN ('w_tiers', 'w_compte_banque');
+      say('    a run of 0.5.3 ....... '
+          || CASE WHEN v_np > 0 AND v_na = 0 THEN 'gives it the party''s translation: its text is a party node only'
+                  WHEN v_na > 0 AND v_np = 0 THEN 'gives it the account''s translation: its text is an account node only'
+                  WHEN v_np > 0 THEN 'leaves it for review: its text is a party node and an account node'
+                  ELSE 'leaves it for review: its text is no party node or account node' END);
    END LOOP;
    IF v_k = 0 THEN say('  none'); END IF;
    say('');

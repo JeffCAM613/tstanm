@@ -44,9 +44,10 @@
 -- identity, is configuration: its code and description stay unchanged. Any other
 -- node keeps its code. A child's pere takes exactly what its parent node in
 -- the SAME tree became (anon_meta.node_lookup). A pere with no parent node in
--- the child's tree - none in the data this was built on - takes the
--- translation of the one domain its text belongs to, and is left for review
--- when it is both.
+-- the child's tree takes the translation of the one domain its text belongs
+-- to. One that is both takes the kind of its text's nodes in the other trees
+-- when they are all party nodes or all account nodes (0.5.3), and is left for
+-- review when they are of both kinds or there are none.
 --
 -- BANK IDENTIFIER CODES (CODE rows of category BIC, BIC_BANK, BIC_LOCATION,
 -- BIC_BRANCH) are no identity of the plan. plan_bic gives each bank, location
@@ -70,7 +71,7 @@ CREATE OR REPLACE PACKAGE op.anon_engine AS
 
    -- The version of the tool. Recorded with every run (anon_run.tool_version)
    -- and shown on its screen and in its report.
-   c_version CONSTANT VARCHAR2(10) := '0.5.2';
+   c_version CONSTANT VARCHAR2(10) := '0.5.3';
 
    -- Prefixes for generated identifiers, one per category. X_ is a party
    -- whose category the data cannot establish.
@@ -3730,6 +3731,101 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
    END resolve_mixed_groups;
 
 
+   -- A child whose parent text has no node in the child's own tree, and is a
+   -- party AND an account (0.5.3). A parent is a node: when every node that
+   -- has this text, in the other trees, is of one kind - party nodes
+   -- (w_tiers) only, or account nodes (w_compte_banque) only - the parent is
+   -- of that kind and takes its translation, as those nodes do. (A node moved
+   -- alone to another tree keeps the parent it had in the tree it came from.)
+   -- Nodes of both kinds, or none: left for review. Nodes on other screens do
+   -- not count. A node an earlier run renamed is found by its replacement.
+   -- The nodes are read from op.structure, not from node_lookup: it keeps one
+   -- row per tree and code, so a text that is a party node and an account
+   -- node of the same tree would show there as one kind.
+   -- p_filter selects the children with no parent in their tree (alias t).
+   PROCEDURE resolve_orphan_parents(p_filter IN VARCHAR2, p_object IN VARCHAR2) IS
+      v_start  NUMBER := DBMS_UTILITY.GET_TIME;
+      v_kind   VARCHAR2(4000);
+      v_pick   VARCHAR2(4000);
+      v_rows   NUMBER;
+      v_x      NUMBER;
+      v_x_like VARCHAR2(20) := REPLACE(c_prefix_unclassified, '_', '\_') || '%';
+      v_object VARCHAR2(300) := p_object || ' [parent not in its tree, by its nodes]';
+      c_set    CONSTANT VARCHAR2(200) :=
+         'SELECT l.old_code FROM anon_meta.code_lookup l WHERE l.domain = ''AMBIGUOUS''';
+      c_party  CONSTANT VARCHAR2(100) := 'x.ecran = ''w_tiers'' AND x.code IN (a.txt, a.p_new)';
+      c_acct   CONSTANT VARCHAR2(100) := 'x.ecran = ''w_compte_banque'' AND x.code IN (a.txt, a.a_new)';
+      c_why    CONSTANT VARCHAR2(400) :=
+         'parents with no node in the child''s tree whose text is both a party and a bank account, '
+      || 'and a node of both kinds or of none elsewhere - left unchanged; the intended parent needs review';
+   BEGIN
+      IF NOT any_on(g_id, categories) THEN
+         count_review('STRUCTURE', 'PERE', c_set, p_filter,
+                      p_object || ' [parent not in its tree, party AND account]', c_why);
+         RETURN;
+      END IF;
+
+      -- Each such parent text, with the one kind of its nodes (NULL: both
+      -- kinds, or none).
+      v_kind :=
+         'SELECT a.txt,'
+      || '       CASE WHEN COUNT(CASE WHEN ' || c_party || ' THEN 1 END) > 0'
+      || '             AND COUNT(CASE WHEN ' || c_acct  || ' THEN 1 END) = 0 THEN ''PARTY'''
+      || '            WHEN COUNT(CASE WHEN ' || c_acct  || ' THEN 1 END) > 0'
+      || '             AND COUNT(CASE WHEN ' || c_party || ' THEN 1 END) = 0 THEN ''ACCOUNT'''
+      || '       END AS dom'
+      || '  FROM (SELECT DISTINCT t.pere AS txt, p.new_code AS p_new, b.new_code AS a_new'
+      || '          FROM op.structure t'
+      || '          LEFT JOIN anon_meta.code_lookup p ON p.domain = ''PARTY'' AND p.old_code = t.pere'
+      || '          LEFT JOIN anon_meta.code_lookup b ON b.domain = ''ACCOUNT'' AND b.old_code = t.pere'
+      || '         WHERE t.pere IN (' || c_set || ') AND ' || p_filter || ') a'
+      || '  JOIN op.structure x'
+      || '    ON x.ecran IN (''w_tiers'', ''w_compte_banque'') AND x.code IN (a.txt, a.p_new, a.a_new)'
+      || ' GROUP BY a.txt';
+
+      -- The rows to settle, each with the replacement it takes.
+      v_pick :=
+         'SELECT t.ROWID AS rid, l.new_code'
+      || '  FROM op.structure t'
+      || '  JOIN (' || v_kind || ') g ON g.txt = t.pere'
+      || '  JOIN anon_meta.code_lookup l ON l.domain = g.dom AND l.old_code = t.pere'
+      || ' WHERE t.pere IN (' || c_set || ') AND ' || p_filter;
+
+      EXECUTE IMMEDIATE
+         'SELECT COUNT(*), COUNT(CASE WHEN s.new_code LIKE ''' || v_x_like || ''' ESCAPE ''\'' THEN 1 END)'
+      || '  FROM (' || v_pick || ') s'
+         INTO v_rows, v_x;
+
+      IF g_dry_run THEN
+         IF v_rows > 0 THEN
+            log_step('CODE', v_object, 'CODE', 'DRYRUN', v_rows, elapsed_ms(v_start), NULL, v_x);
+            report(v_object, 'DRYRUN', v_rows, v_x);
+         END IF;
+         count_review('STRUCTURE', 'PERE', c_set, p_filter,
+                      p_object || ' [parent not in its tree, party AND account]', c_why, v_rows);
+         RETURN;
+      END IF;
+
+      IF v_rows > 0 THEN
+         EXECUTE IMMEDIATE
+            'MERGE INTO op.structure t USING (' || v_pick || ') s ON (t.ROWID = s.rid)'
+         || ' WHEN MATCHED THEN UPDATE SET t.pere = s.new_code';
+         v_rows := SQL%ROWCOUNT;
+         COMMIT;
+         log_step('CODE', v_object, 'CODE', 'OK', v_rows, elapsed_ms(v_start), NULL, v_x);
+         report(v_object, 'OK', v_rows, v_x);
+      END IF;
+      count_review('STRUCTURE', 'PERE', c_set, p_filter,
+                   p_object || ' [parent not in its tree, party AND account]', c_why);
+
+   EXCEPTION
+      WHEN OTHERS THEN
+         log_step('CODE', v_object, 'CODE', 'ERROR', NULL, elapsed_ms(v_start), SQLERRM);
+         say('    ERROR on ' || p_object || ': ' || SQLERRM);
+         RAISE;
+   END resolve_orphan_parents;
+
+
    -- One CODE column, by its domain. The scope, the group and the | domain are
    -- those of the inventory row: a column can carry several rows.
    PROCEDURE apply_code(p_table IN VARCHAR2, p_column IN VARCHAR2, p_category IN VARCHAR2,
@@ -3786,19 +3882,16 @@ SELECT tree, old_code, MAX(new_code), MAX(kind)
          -- What the parent node of the same tree became.
          apply_node_set('PERE', NULL, v_object || ' [parent in its tree]', any_on(g_id, categories));
 
-         -- A parent with no node in the child's tree. None in the data the rule
-         -- was built on; should there be one, it takes the translation of the
-         -- one domain its text belongs to, and is left for review when it is
-         -- both.
+         -- A parent with no node in the child's tree. It takes the translation
+         -- of the one domain its text belongs to; a text that is both takes
+         -- the kind of its nodes in the other trees, and is left for review
+         -- when they are of both kinds or there are none.
          EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM op.structure t WHERE t.pere IS NOT NULL AND ' || c_no_parent
             INTO v_n;
          IF v_n > 0 THEN
             apply_lookup(p_table, p_column, 'MIXED', c_no_parent, v_object || ' [parent not in its tree]',
                          any_on(g_id, categories));
-            count_review(p_table, p_column, c_set, c_no_parent,
-                         v_object || ' [parent not in its tree, party AND account]',
-                         'parents with no node in the child''s tree whose text is both a party and a '
-                      || 'bank account - left unchanged; the intended parent needs review');
+            resolve_orphan_parents(c_no_parent, v_object);
          END IF;
 
       ELSIF p_category IN ('BIC', 'BIC_BANK', 'BIC_LOCATION', 'BIC_BRANCH') THEN

@@ -1,6 +1,6 @@
 # OP Anonymization - User Guide
 
-**KTP Payment Factory - OP schema - version 0.5.2**
+**KTP Payment Factory - OP schema - version 0.5.3**
 
 This guide is for the person who runs the tool: what to prepare, what to type, what you will see,
 and how to know it worked. You do not need the internals for any of it; they are in the
@@ -177,7 +177,7 @@ The run finds SQL\*Plus, reads the configuration, asks what it leaves blank, con
 creates or updates `ANON_META`, installs the engine and loads the inventory. Each is one line:
 
 ```
- OP Anonymization 0.5.2                                                  dry run
+ OP Anonymization 0.5.3                                                  dry run
  -------------------------------------------------------------------------------
 
  Getting ready
@@ -197,7 +197,7 @@ creates or updates `ANON_META`, installs the engine and loads the inventory. Eac
  > Clear counterparty IBAN/RIB in transactions, and account numbers in bank statements and payment files? [Y/n]:
    Database           OPDB: connected as SYS (Oracle 19.21)
    Metadata           ANON_META on tablespace DATA, like OP: up to date (0:01)
-   Engine             version 0.5.2 (installed, 0:03)
+   Engine             version 0.5.3 (installed, 0:03)
    Inventory          576 items (560 shipped, 16 of this site): 429 in this database,
                       147 not here (they are skipped)
 
@@ -565,7 +565,7 @@ bash 4.2 or later, awk and the usual system commands: nothing to install beyond 
 ### Unpacking
 
 ```bash
-unzip Anonymization_0.5.2.zip
+unzip Anonymization_0.5.3.zip
 cd Anonymization
 op/run_op_anonymization.sh --help
 ```

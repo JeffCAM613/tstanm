@@ -49,7 +49,7 @@ END;
 /
 
 CREATE OR REPLACE PACKAGE &epf_owner..epf_anon_engine AUTHID DEFINER AS
-   c_version CONSTANT VARCHAR2(20) := '0.9.1';
+   c_version CONSTANT VARCHAR2(20) := '0.9.2';
 
    FUNCTION tool_version RETURN VARCHAR2;
    FUNCTION current_run_id RETURN NUMBER;

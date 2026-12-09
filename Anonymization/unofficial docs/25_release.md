@@ -118,13 +118,68 @@ means `--auto --force --sid <db> --bank y` with `ANON_SYS_PASSWORD`.
   S21's state: both cases shown, none of the fixture's codes printed. The user guide's REVIEW
   REQUIRED row and `tests/README.md` point to it.
 
+## The copy that ended REVIEW REQUIRED: OP 0.5.3, EPF 0.9.2
+
+The helper's output from that copy, and two read-only queries the user ran there, settled both
+values. EPF had not started on that copy: it was refused before anything changed.
+
+- **The parent (`structure.pere`).** The child is an account node, alone in a tree of its own.
+  Its parent's text is a party (a counterparty, with a master row and a node) and a bank account
+  (a master row only). Its only node is a party node, in another tree. So the parent is the party:
+  most likely a node moved alone to another tree, which kept the parent it had in the tree it came
+  from. **OP 0.5.3** (the user's OK) gives such a parent the kind of its text's nodes in the other
+  trees (`resolve_orphan_parents` in the engine):
+  - all party nodes, the party's translation; all account nodes, the account's - the one those
+    nodes got;
+  - nodes of both kinds, or none: left for review as before;
+  - nodes on other screens do not count;
+  - the nodes are read from `op.structure`, not `node_lookup`: that keeps one row per tree and
+    code, so a text that is a party node and an account node of one tree would show as one kind
+    there. A node an earlier run renamed is found by its replacement, so a new run on a copy an
+    earlier version left for review settles the parent.
+- **The breakdown value (`ventiler_critere.valeur_1`).** Its breakdown holds classification codes:
+  each value follows its criterion's prefix. The one value that is also a party and an account is
+  a coincidence. That is a site decision, not a tool change: a row in the server's
+  `inventory_op_custom.csv` repeats the shipped MIXED row with `[only-if: code not in (<that
+  breakdown>)]`, so its rows stay as they are (a site row replaces every shipped row of its
+  column). Given to the user in the chat; not in the repo.
+- **EPF: required check 20 (KNOWN_KEYS) not met.** `payment_additional_info` had values under the
+  key `PAYMENT_NATURE`, which no inventory row named: `DOM` and `INT`, the nature of the payment
+  (domestic or international). **EPF 0.9.2** keeps it, with the ISO 20022 codes: the key is in the
+  KEEP TECHNICAL row of `config/inventory_epf.csv` and in the known keys of
+  `epf/sql/62_install_e2c_keyvalue.sql`. A key needs both: the check reads 62's list.
+- **EPF: optional check 16 (ALL_CLASSIFIED) not met.** 32 text columns of five PowerBuilder
+  catalog tables (`pbcatcol`, `pbcatedt`, `pbcatfmt`, `pbcattbl`, `pbcatvld`) had no rule: made by a
+  PowerBuilder tool in that copy only, they describe the tables (labels, headers, edit styles,
+  formats, validation rules, fonts, comments). Now `*,KEEP,TECHNICAL` rows in the shipped
+  inventory; a copy without them counts them as tables not here, as for any other table.
+- The same copy's payment-hash check (optional) found 168 of 1,000 hashes alike: a note, not a
+  refusal (the others were stale already).
+
+Tests:
+- **S21** (OP): three new parents with no node in their tree, each a party and an account. One
+  is a party node only elsewhere, one an account node only, one no node at all. The first two
+  take that kind's translation, the one their node got. Both-kinds and no-node are left for
+  review, in the dry run and in EXECUTE. Then a new run on a copy where one was set back to its
+  original settles it again (0.5.1 and 0.5.2 differ in comments and the version only, so this is
+  what an earlier version left): 16 checks, 8 of them new.
+- **The full suite:** 734 passed, 0 failed (726 before, plus S21's eight).
+- **The zip:** `Anonymization_0.5.3.zip` (OP 0.5.3, EPF 0.9.2), 93 files, byte for byte those of
+  the tree (plus the two `.keep`).
+- **The helper** prints, for each such parent, what a run of 0.5.3 does with it. All four cases
+  were checked on S21's state; no code was printed.
+- **EPF** on its fixture: the fixture builds three rows for every key the inventory names, and
+  every inventory table, so `PAYMENT_NATURE` and the five catalog tables are in it. Results:
+  - the dry run says 0.9.2, checks 16 and 20 ok, a run expected to PASS;
+  - a key no row names still refuses the run (check 20, naming it);
+  - a run: PASS, exit code 0, the `PAYMENT_NATURE` values unchanged.
+- The Technical Guide still documented `[folders: ...]`, which the validator refuses since
+  5e6f010: corrected (the example row, the options table, the structure paragraph).
+
 ## Left before the release
 
-- The helper's output from the copy that ended REVIEW REQUIRED, to decide on its two values. A
-  breakdown can be settled today by a site row in `inventory_op_custom.csv` (`[only-if: code
-  in (...)]`, typed PARTY or BANK_ACCOUNT, with the shipped MIXED row repeated for the other
-  breakdowns), then a new run on the same copy. A parent with no node in its tree has no such
-  setting yet.
+- On that copy: OP 0.5.3 again (on the same copy: it keeps every translation), with the site row
+  of the breakdown in the server's `inventory_op_custom.csv`; then EPF 0.9.2.
 - The user's clean-up after the tests: the old `epf/sql` scripts, `epf/reference op wrapper
   script/` and the unofficial docs. None of them are in the zip.
 

@@ -182,7 +182,7 @@ CREATE OR REPLACE PACKAGE BODY &epf_owner..epf_e2c_keyvalue AS
          || 'numeroCompteDuTireD5_06LCR,nomDuTireC2_06LCR,domiciliationBancaireDuTireD1_06LCR,referenceTireurG_06LCR,referenceTireC12_06LCR,'
          || 'AFB320_BULK_EXTERNAL_ID,MsgId,CdtTrfTxInfUltmtCdtrNm,InstrForDbtrAgt,RgltryDtlsInf,CdtTrfTxInfCdtrOtherId_1,CdtTrfTxInfCdtrTaxIdNb,'
          || 'CREDITOR_CNPJ,BELETO_NM,GEDLINK,CtryOfRes,isCdtTrfCdtrPstlAdr,CdtTrfTxInfPurpCd,CdtTrfTxInfCdtrOtherSchmeNm_1,RgltryDtlsCd,Cd,'
-         || 'Insert form EPF');
+         || 'Insert form EPF,PAYMENT_NATURE');
    END load_entries;
 
    PROCEDURE log_step(

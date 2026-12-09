@@ -379,7 +379,7 @@ payment_additional_info,value,TRANSLATE,MSG_ID,BASE,[only-if: key in (MsgId)] Me
 payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (CdtTrfTxInfUltmtCdtrNm, InstrForDbtrAgt, RgltryDtlsInf)] Name, address or instruction of a party
 payment_additional_info,value,NULL_OUT,NONE,BASE,[only-if: key in (CdtTrfTxInfCdtrOtherId_1, CdtTrfTxInfCdtrTaxIdNb, CREDITOR_CNPJ, BELETO_NM, GEDLINK)] Tax or company number, boleto number or document link
 payment_additional_info,value,KEEP,COUNTRY,BASE,[only-if: key in (CtryOfRes)] Country, kept as in OP
-payment_additional_info,value,KEEP,TECHNICAL,BASE,[only-if: key in (isCdtTrfCdtrPstlAdr, CdtTrfTxInfPurpCd, CdtTrfTxInfCdtrOtherSchmeNm_1, RgltryDtlsCd, Cd, Insert form EPF)] Code of the ISO 20022 message
+payment_additional_info,value,KEEP,TECHNICAL,BASE,[only-if: key in (isCdtTrfCdtrPstlAdr, CdtTrfTxInfPurpCd, CdtTrfTxInfCdtrOtherSchmeNm_1, RgltryDtlsCd, Cd, Insert form EPF, PAYMENT_NATURE)] Code of the ISO 20022 message; PAYMENT_NATURE is the nature of the payment (DOM or INT)
 # --- CONFIRMATION_EXCHANGE_INFO
 confirmation_exchange_info,key,KEEP,TECHNICAL,BASE,Name of the field of the protocol (a field name, never a value)
 confirmation_exchange_info,type,KEEP,TECHNICAL,BASE,Format or type of the message: a few distinct values
@@ -944,3 +944,11 @@ import_audit_messages_type,*,KEEP,STATIC,BASE,Static application data: statuses,
 localisation_type,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
 # --- REF_KEY_ALGORITHM
 ref_key_algorithm,*,KEEP,STATIC,BASE,Static application data: statuses, types, labels the product ships with. Holds no client value.
+# --- PowerBuilder catalog (PBCATCOL, PBCATEDT, PBCATFMT, PBCATTBL, PBCATVLD)
+# Made in some copies by a PowerBuilder tool, not by EPF: what the tool shows of the tables
+# (labels, headers, edit styles, display formats, validation rules, fonts, comments).
+pbcatcol,*,KEEP,TECHNICAL,BASE,PowerBuilder catalog of the columns: labels, headers, edit styles, formats. Holds no client value.
+pbcatedt,*,KEEP,TECHNICAL,BASE,PowerBuilder catalog of the edit styles. Holds no client value.
+pbcatfmt,*,KEEP,TECHNICAL,BASE,PowerBuilder catalog of the display formats. Holds no client value.
+pbcattbl,*,KEEP,TECHNICAL,BASE,PowerBuilder catalog of the tables: fonts and comments. Holds no client value.
+pbcatvld,*,KEEP,TECHNICAL,BASE,PowerBuilder catalog of the validation rules. Holds no client value.
