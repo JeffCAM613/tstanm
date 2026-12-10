@@ -24,9 +24,11 @@ OP runs first. EPF runs after it, on the same copy: it reads what OP replaced.
 
 | Read | For |
 |---|---|
-| [OP user guide](Anonymization/docs/OP_User_Guide.md) | Running OP: configuration, the run, its report |
-| [OP technical guide](Anonymization/docs/OP_Technical_Guide.md) | How OP's engine, inventory and verification work |
-| [EPF](Anonymization/epf/README.md) | Running EPF, after OP |
+| [OP user guide](Anonymization/docs/OP_Anonymization_User_Guide.md) | Running OP: configuration, the run, its report |
+| [OP technical guide](Anonymization/docs/OP_Anonymization_Technical_Guide.md) | How OP's engine, inventory and verification work |
+| [EPF user guide](Anonymization/docs/EPF_Anonymization_User_Guide.md) | Running EPF, after OP, and settling what a run left for review |
+| [EPF technical guide](Anonymization/docs/EPF_Anonymization_Technical_Guide.md) | How EPF's parts, inventory and verification work |
+| [EPF](Anonymization/epf/README.md) | EPF in short: its files, settings and exit codes |
 | [Status](Anonymization/unofficial%20docs/00_status.md) | Objectives and where each one stands |
 | [History](Anonymization/unofficial%20docs/05_history.md) | How this evolved, and the defects found in v3 |
 

@@ -1,0 +1,1017 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>OP Anonymization - User Guide</title>
+<style>/* ============================================================================
+   Finastra template for HTML documents (light only)
+   ============================================================================ */
+:root {
+  /* The brand */
+  --charcoal: #414141; --violet: #694ed6; --violet-deep: #5136c2; --fuchsia: #c137a2; --pink: #ef5da8;
+  --brand: linear-gradient(90deg, #c137a2 0%, #694ed6 100%);
+  /* Neutrals and tints of violet */
+  --bg: #ffffff; --surface: #ffffff; --muted: #6b6a73; --line: #e6e2ef; --lilac: #f5f2fd; --lilac-strong: #e9e3fb;
+  --row-alt: #faf9fe; --code-bg: #f3f0fb; --code-fg: #36353b;
+  /* Commands and screens */
+  --pre-bg: #24212d; --pre-head: #2f2b3b; --pre-fg: #edebf3; --pre-muted: #b8b1cc;
+  --shadow: 0 1px 2px rgba(65, 65, 65, 0.06), 0 6px 18px rgba(105, 78, 214, 0.07);
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html { scroll-padding-top: 16px; }
+body {
+  margin: 0; background: var(--bg); color: var(--charcoal);
+  font: 16px/1.65 "Roboto", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* The brand bar */
+.brandbar { position: relative; background: var(--surface); box-shadow: var(--shadow); }
+.brandbar::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--brand); }
+.brandbar-in { max-width: 1180px; margin: 0 auto; padding: 16px 24px 19px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.wordmark { display: block; height: 22px; width: auto; flex-shrink: 0; }
+.product { padding-left: 20px; border-left: 1px solid var(--line); font-weight: 600; font-size: 1.02rem; white-space: nowrap; }
+.docs { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.docs a, .docs button {
+  padding: 6px 14px; border-radius: 999px; color: var(--charcoal); font-size: 0.88rem; font-weight: 500;
+  text-decoration: none; background: transparent; border: 1px solid var(--line); cursor: pointer;
+}
+.docs a:hover, .docs button:hover { color: var(--violet); background: var(--lilac); border-color: var(--lilac-strong); }
+.docs a[aria-current="page"] { color: var(--violet); background: var(--lilac-strong); font-weight: 600; border-color: transparent; }
+
+/* The page layout */
+.layout { max-width: 1180px; margin: 0 auto; padding: 40px 24px 64px; display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 40px; }
+header.top { grid-column: 1 / -1; padding-bottom: 28px; border-bottom: 1px solid var(--line); }
+header.top .kicker { margin: 0 0 12px; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--violet); }
+header.top .kicker::before { content: ""; display: inline-block; width: 28px; height: 3px; margin-right: 10px; border-radius: 2px; background: var(--pink); vertical-align: middle; }
+header.top h1 { margin: 0 0 14px; font-size: 2.3rem; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; color: var(--violet); text-wrap: balance; }
+header.top p.intro { margin: 0; max-width: 78ch; font-size: 1.12rem; line-height: 1.6; color: var(--fuchsia); }
+.meta-pills { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 8px; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px;
+  font-size: 0.82rem; font-weight: 600; background: var(--lilac); color: var(--violet-deep); border: 1px solid var(--lilac-strong);
+}
+.pill strong { color: var(--fuchsia); }
+
+.toc {
+  position: sticky; top: 16px; align-self: start; max-height: calc(100vh - 32px); overflow-y: auto; font-size: 0.92rem;
+  scrollbar-width: thin; scrollbar-color: var(--lilac-strong) transparent;
+}
+.toc .toc-title { margin: 0 0 10px; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.toc ol { list-style: none; margin: 0; padding: 0; }
+.toc ol ol { padding-left: 12px; margin: 2px 0 6px; font-size: 0.86rem; }
+.toc a { display: block; padding: 4px 10px; border-left: 3px solid transparent; border-radius: 0 6px 6px 0; color: var(--muted); text-decoration: none; }
+.toc a:hover { color: var(--violet); background: var(--lilac); }
+.toc a.active { color: var(--violet); background: var(--lilac); border-left-color: var(--pink); font-weight: 600; }
+
+main { min-width: 0; }
+main > :first-child { margin-top: 0; }
+h2 { margin: 2.2em 0 0.6em; font-size: 1.55rem; line-height: 1.3; font-weight: 700; color: var(--violet); text-wrap: balance; }
+h2::before { content: ""; display: block; width: 40px; height: 3px; margin-bottom: 12px; border-radius: 2px; background: var(--brand); }
+h3 { margin: 1.6em 0 0.5em; font-size: 1.15rem; font-weight: 600; color: var(--violet); text-wrap: balance; }
+h4 { margin: 1.3em 0 0.45em; font-size: 0.98rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fuchsia); }
+h2, h3, h4 { position: relative; }
+.anchor { margin-left: 8px; color: var(--line); font-weight: 400; text-decoration: none; opacity: 0; }
+h2:hover .anchor, h3:hover .anchor, h4:hover .anchor, .anchor:focus { opacity: 1; color: var(--pink); }
+p { max-width: 82ch; }
+ul, ol { max-width: none; }
+main ul, main ol { padding-left: 1.4em; }
+main li::marker { color: var(--violet); }
+main ol > li::marker { font-weight: 700; }
+li { margin: 0.35em 0; }
+li.callout-li { list-style: none; margin-left: -1.4em; }
+a { color: var(--violet); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:hover { color: var(--violet-deep); text-decoration-thickness: 2px; }
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; border-radius: 4px; }
+strong { font-weight: 650; color: var(--fuchsia); }
+th strong { color: inherit; }
+code {
+  font-family: "Cascadia Mono", Consolas, "Courier New", monospace; font-size: 0.85em; white-space: nowrap;
+  background: var(--code-bg); color: var(--code-fg); border: 1px solid var(--lilac-strong); border-radius: 4px; padding: 0.1em 0.38em;
+}
+
+/* Status badges */
+.badge {
+  display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 700;
+  letter-spacing: 0.03em; white-space: nowrap;
+}
+.badge-ok { background: #e8f7ee; color: #166534; border: 1px solid #bbf7d0; }
+.badge-warn { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+.badge-skip { background: var(--lilac); color: var(--violet-deep); border: 1px solid var(--lilac-strong); }
+
+/* Expandable sections (<details>) */
+details.card {
+  margin: 1em 0 1.2em; border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+  box-shadow: var(--shadow); overflow: hidden;
+}
+details.card > summary {
+  list-style: none; cursor: pointer; padding: 14px 18px; background: var(--row-alt);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  font-weight: 650; font-size: 1.03rem; color: var(--violet); border-bottom: 1px solid transparent;
+  user-select: none; transition: background 0.15s ease;
+}
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary:hover { background: var(--lilac); }
+details.card[open] > summary { background: var(--lilac); border-bottom-color: var(--line); }
+.sum-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sum-tag {
+  display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.76rem; font-weight: 700;
+  background: var(--brand); color: #ffffff; letter-spacing: 0.04em;
+}
+.sum-arrow {
+  font-size: 0.82rem; color: var(--fuchsia); font-weight: 700; transition: transform 0.2s ease; white-space: nowrap;
+}
+details.card[open] > summary .sum-arrow { transform: rotate(90deg); }
+.card-body { padding: 16px 20px 20px; }
+.card-body > :first-child { margin-top: 0; }
+.card-body > :last-child { margin-bottom: 0; }
+
+/* Callout box */
+.callout {
+  margin: 1em 0; padding: 12px 16px; border-left: 4px solid var(--fuchsia); border-radius: 0 8px 8px 0;
+  background: var(--lilac); font-size: 0.94rem;
+}
+.callout > :first-child { margin-top: 0; }
+.callout > :last-child { margin-bottom: 0; }
+.callout p { margin: 0.5em 0; max-width: none; }
+
+/* Commands and screens */
+.code { margin: 1em 0 1.3em; border-radius: 10px; overflow: hidden; box-shadow: var(--shadow); }
+.code-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 8px 6px 16px;
+  background: var(--pre-head); color: var(--pre-muted); font-size: 0.74rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+}
+.code-head span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 9px; border-radius: 50%; background: var(--brand); vertical-align: 1px; }
+pre { margin: 0; padding: 14px 16px 16px; background: var(--pre-bg); color: var(--pre-fg); line-height: 1.5; overflow-x: auto; }
+pre code { padding: 0; border: 0; background: none; color: inherit; font-size: 0.84rem; white-space: pre; }
+.copy {
+  font: 600 0.75rem/1 "Segoe UI", system-ui, sans-serif; letter-spacing: 0.02em; text-transform: none;
+  color: #ece8f8; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 6px;
+  padding: 5px 10px; cursor: pointer;
+}
+.copy:hover { color: #ffffff; background: var(--violet); border-color: var(--violet); }
+.copy.done { color: #ffffff; background: var(--fuchsia); border-color: var(--fuchsia); }
+
+/* Tables: a violet head, light rows */
+.table-wrap { overflow-x: auto; margin: 1em 0 1.4em; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; vertical-align: top; padding: 9px 13px; border-bottom: 1px solid var(--line); }
+th { background: var(--violet); color: #ffffff; font-weight: 600; white-space: nowrap; border-bottom: 0; }
+th code { color: #ffffff; background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.3); }
+td code { white-space: normal; overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+tbody tr:nth-child(even) td { background: var(--row-alt); }
+tbody tr:hover td { background: var(--lilac); }
+tbody tr:last-child td { border-bottom: none; }
+
+/* Footer */
+.pagefoot { border-top: 1px solid var(--line); background: var(--row-alt); }
+.pagefoot-in {
+  max-width: 1180px; margin: 0 auto; padding: 20px 24px 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  color: var(--muted); font-size: 0.85rem;
+}
+.pagefoot .wordmark { height: 14px; }
+
+@media (max-width: 900px) {
+  .brandbar-in { padding: 12px 16px 15px; }
+  .docs { margin-left: 0; width: 100%; }
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 28px 16px 48px; }
+  .pagefoot-in { padding: 18px 16px 24px; }
+  header.top h1 { font-size: 1.9rem; }
+  .toc { position: static; max-height: none; border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--surface); }
+}
+@media print {
+  .brandbar { box-shadow: none; }
+  .pagefoot { background: none; }
+  .docs, .toc, .copy, .anchor { display: none; }
+  .wordmark { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .layout { display: block; max-width: none; padding: 0; }
+  .code, .table-wrap, details.card { box-shadow: none; }
+  .code-head { background: #ece8f6; color: var(--charcoal); }
+  pre { background: #f6f4fb; color: #222222; border: 1px solid #dddddd; }
+  pre code { white-space: pre-wrap; }
+  th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+</style>
+</head>
+<body>
+
+<header class="brandbar">
+  <div class="brandbar-in">
+    <img class="wordmark" src="data:image/png;base64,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" alt="FINASTRA">
+    <span class="product">Finastra KTP Support &amp; DevOps</span>
+    <nav class="docs" aria-label="Controls">
+      <a href="#top" aria-current="page">Documentation</a>
+      <button type="button" id="btn-expand-all">Expand All</button>
+      <button type="button" id="btn-collapse-all">Collapse All</button>
+    </nav>
+  </div>
+</header>
+
+<div class="layout">
+  <header class="top">
+    <p class="kicker">User Guide</p>
+    <h1>OP Anonymization - User Guide</h1>
+    <p class="intro"><strong>KTP Payment Factory - OP schema - version 0.5.4</strong> This guide is for the person who runs the tool: what to prepare, what to type, what you will see, and how to know it worked. You do not need the internals for any of it; they are in the <em>OP Anonymization - Technical Guide</em>.</p>
+  </header>
+
+  <nav class="toc" aria-label="Contents">
+    <p class="toc-title">Contents</p>
+    <ol>
+      <li><a href="#1-what-this-tool-does">1. What this tool does</a></li>
+      <li><a href="#2-before-you-begin">2. Before you begin</a></li>
+      <li><a href="#3-what-is-in-the-package">3. What is in the package</a></li>
+      <li><a href="#4-step-1---configure">4. Step 1 - Configure</a></li>
+      <li><a href="#5-step-2---the-dry-run">5. Step 2 - The dry run</a>
+        <ol>
+          <li><a href="#getting-ready">Getting ready</a></li>
+          <li><a href="#the-checks">The checks</a></li>
+          <li><a href="#counting-what-a-run-would-change">Counting what a run would change</a></li>
+          <li><a href="#the-end-of-a-dry-run">The end of a dry run</a></li>
+        </ol>
+      </li>
+      <li><a href="#6-step-3---the-run">6. Step 3 - The run</a>
+        <ol>
+          <li><a href="#big-tables-batches">Big tables: batches</a></li>
+          <li><a href="#the-verdict">The verdict</a></li>
+        </ol>
+      </li>
+      <li><a href="#7-the-run-folder-and-reporthtml">7. The run folder and report.html</a></li>
+      <li><a href="#8-stopping-a-run-and-when-something-goes-wrong">8. Stopping a run, and when something goes wrong</a>
+        <ol>
+          <li><a href="#ctrlc">Ctrl+C</a></li>
+          <li><a href="#a-new-run-resumes">A new run resumes</a></li>
+          <li><a href="#when-you-must-not-simply-run-again">When you must NOT simply run again</a></li>
+          <li><a href="#how-a-run-ends-when-it-does-not-complete">How a run ends when it does not complete</a></li>
+          <li><a href="#common-problems">Common problems</a></li>
+        </ol>
+      </li>
+      <li><a href="#9-unclassified-parties-x_">9. Unclassified parties (X_)</a></li>
+      <li><a href="#10-adding-a-column-of-your-own">10. Adding a column of your own</a></li>
+      <li><a href="#11-after-the-copy-is-handed-over">11. After the copy is handed over</a></li>
+      <li><a href="#12-running-on-linux">12. Running on Linux</a>
+        <ol>
+          <li><a href="#unpacking">Unpacking</a></li>
+          <li><a href="#the-oracle-client">The Oracle client</a></li>
+          <li><a href="#long-runs">Long runs</a></li>
+          <li><a href="#reporthtml">report.html</a></li>
+          <li><a href="#what-differs-from-windows">What differs from Windows</a></li>
+        </ol>
+      </li>
+      <li><a href="#13-quick-reference">13. Quick reference</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <h2 id="1-what-this-tool-does">1. What this tool does<a class="anchor" href="#1-what-this-tool-does" aria-label="Link to this section">#</a></h2>
+
+<p>It takes a <strong>restored copy</strong> of a KTP Payment Factory database and removes the client data from the OP schema, so that the copy can be used for testing and support without exposing real information.</p>
+<div class="table-wrap">
+  <table>
+    <tbody>
+          <tr><td><strong>Replaces identifiers</strong></td><td>Every party and bank-account code is classified once, from the data, and gets one generated replacement: <code>E_</code> for an entity, <code>P_</code> a portfolio, <code>T_</code> a counterparty, <code>X_</code> a party the data cannot classify, <code>CB_</code> a bank account. The replacement is written everywhere the code is used, so the data stays consistent and the application still works.</td></tr>
+          <tr><td><strong>Masks labels and attributes</strong></td><td>The description of a party or an account, its address lines and its contact details are overwritten with its replacement, so screens stay readable: a counterparty shows as <code>T_0000412</code>. An empty field stays empty.</td></tr>
+          <tr><td><strong>Empties free text</strong></td><td>Comments, names typed as text, labels of operations: emptied outright.</td></tr>
+          <tr><td><strong>Proves the result</strong></td><td>After a run, a verification checks every column it covers and says PASS, FAIL, REVIEW REQUIRED or INCOMPLETE.</td></tr>
+    </tbody>
+  </table>
+</div>
+<p>What is covered is listed in <code>config\inventory_op.csv</code> and <code>config\inventory_op_custom.csv</code>; what is switched on, in <code>config\anonymization.ini</code>.</p>
+<div class="callout">
+<h3 id="read-this-before-anything-else">Read this before anything else</h3>
+<p><strong>This is irreversible and it changes millions of rows.</strong> Run it against a restored copy only, never against production. A run asks you to type <code>YES</code> after its checks, and that is the last point at which you can stop with nothing changed.</p>
+</div>
+
+    <h2 id="2-before-you-begin">2. Before you begin<a class="anchor" href="#2-before-you-begin" aria-label="Link to this section">#</a></h2>
+
+<ul>
+  <li class="callout-li">&#9744; A <strong>restored copy</strong> of the database - not production</li>
+  <li class="callout-li">&#9744; Oracle <strong>19c</strong> or later</li>
+  <li class="callout-li">&#9744; The <strong>Oracle client with SQL*Plus</strong> on the machine you run from - Windows or Linux - and the database reachable by an alias in <code>tnsnames.ora</code> or as <code>host:port/service</code></li>
+  <li class="callout-li">&#9744; On <strong>Windows</strong>: <code>sqlplus.exe</code> in <code>PATH</code> (or in <code>ORACLE_HOME\bin</code>), and <strong>Windows PowerShell 5.1</strong> - part of every supported Windows version</li>
+  <li class="callout-li">&#9744; On <strong>Linux</strong>: <code>sqlplus</code> in <code>PATH</code> (or in <code>$ORACLE_HOME/bin</code>), <strong>bash 4.2</strong> or later and <strong>awk</strong> - part of every supported distribution (section 12)</li>
+  <li class="callout-li">&#9744; The <strong>SYS</strong> password - the only login the run needs; the OP schema password is not asked for</li>
+  <li class="callout-li">&#9744; About <strong>an hour</strong> of uninterrupted time for a run on a production-sized copy</li>
+  <li class="callout-li">&#9744; A machine <strong>on the same network as the database</strong></li>
+</ul>
+<p>A run keeps one database session open for its whole length. A network interruption on a VPN can end it; run from a host near the database rather than from a remote laptop.</p>
+<p>Check that SQL*Plus reaches the database - the same two commands on Windows and on Linux:</p>
+<div class="code">
+  <div class="code-head"><span>Batch</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>sqlplus -V
+tnsping YOUR_DATABASE</code></pre>
+</div>
+
+    <h2 id="3-what-is-in-the-package">3. What is in the package<a class="anchor" href="#3-what-is-in-the-package" aria-label="Link to this section">#</a></h2>
+
+<div class="code">
+  <div class="code-head"><span>Command / Output</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>Anonymization\
+|- config\
+|  |- anonymization.template.ini      copy it to anonymization.ini
+|  |- inventory_op.csv                what is anonymized, shipped
+|  |- inventory_op_custom.csv         this site's additions and corrections
+|  |- anonymization_epf.template.ini  EPF's: copy it to anonymization_epf.ini
+|  |- inventory_epf.csv               what EPF anonymizes, shipped
+|- op\
+|  |- run_op_anonymization.bat        &gt;&gt;&gt; what you run on Windows &lt;&lt;&lt;
+|  |- run_op_anonymization.sh         &gt;&gt;&gt; what you run on Linux &lt;&lt;&lt;
+|  |- lib\                            the run's screen and report (PowerShell; bash and awk)
+|  |- sql\                            the engine and the scripts the run sends
+|  |- verify\                         the verification
+|  |- logs\                           one folder per run
+|- epf\                               the EPF anonymization, run after OP (epf\README.md)
+|- docs\                              this guide and the technical guide
+|- tests\manual\                      optional helper scripts
+|- tools\                             optional analysis scripts</code></pre>
+</div>
+<p>You only ever launch <code>op\run_op_anonymization.bat</code> on Windows, or <code>op/run_op_anonymization.sh</code> on Linux. Everything else is called for you. Both run the same engine, the same SQL and the same checks, show the same screens and write the same <code>report.html</code>; the Linux options are written <code>--dryrun</code>, <code>--auto</code>... (section 12).</p>
+
+    <h2 id="4-step-1---configure">4. Step 1 - Configure<a class="anchor" href="#4-step-1---configure" aria-label="Link to this section">#</a></h2>
+
+<div class="code">
+  <div class="code-head"><span>Batch</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>cd Anonymization
+copy config\anonymization.template.ini config\anonymization.ini</code></pre>
+</div>
+<p>On Linux:</p>
+<div class="code">
+  <div class="code-head"><span>Bash</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>cd Anonymization
+cp config/anonymization.template.ini config/anonymization.ini</code></pre>
+</div>
+<p>Open <code>config\anonymization.ini</code> and fill in the database. <strong>Leave the SYS password blank</strong>: it is then asked for when the run starts, masked, and passed to SQL*Plus on its input only - never on a command line, never written down. The run connects as SYS only: the engine is OP's own package and changes OP's tables with OP's rights, so the OP password is not needed. The file is fully commented.</p>
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr><th>Setting</th><th>Default</th><th>What it means</th></tr>
+    </thead>
+    <tbody>
+          <tr><td><code>ORACLE_SID</code></td><td>-</td><td>The database: its alias in <code>tnsnames.ora</code>, or <code>host:port/service</code>. For a container database, its pluggable database that holds OP. <code>/sid</code> on the command line wins over it</td></tr>
+          <tr><td><code>TABLESPACE_DATA</code> / <code>TABLESPACE_INDEX</code></td><td>OP's</td><td>Where <code>ANON_META</code> lives. Blank: where most of OP's tables and most of its indexes are, found by the tool</td></tr>
+          <tr><td><code>ANONYMIZE_&lt;CATEGORY&gt;</code></td><td><code>y</code></td><td>Rename the codes of that category (<code>ENTITY</code>, <code>PORTFOLIO</code>, <code>COUNTERPARTY</code>, <code>UNCLASSIFIED_PARTY</code>, <code>BANK_ACCOUNT</code>)</td></tr>
+          <tr><td><code>ANONYMIZE_&lt;CATEGORY&gt;_DESCRIPTION</code></td><td><code>y</code></td><td>Mask the labels of that category</td></tr>
+          <tr><td><code>ANONYMIZE_&lt;CATEGORY&gt;_ATTRIBUTES</code></td><td><code>y</code></td><td>Mask its addresses and contact details</td></tr>
+          <tr><td><code>MASK_BANK_ACCOUNT_DETAILS</code></td><td>asked, Enter = <code>y</code></td><td>The bank details of the account master, in <code>compte_banque</code>: the BBAN/RIB and check-digit columns get synthetic values of the same shape, and <code>swift_tag25</code> is emptied. <code>n</code> keeps them for troubleshooting bank statements</td></tr>
+          <tr><td><code>MASK_TRANSACTION_BANK_DETAILS</code></td><td>asked, Enter = <code>y</code></td><td>The counterparty IBAN/RIB of transactions and imports (<code>histo_operation</code>, <code>import_operation</code>), and the account numbers of bank statements and payment files: emptied. <code>n</code> keeps them for troubleshooting</td></tr>
+          <tr><td><code>APPROVE_STRUCTURE_ONLY_ACCOUNTS</code></td><td><code>y</code></td><td>A <code>w_compte_banque</code> structure node with no <code>compte_banque</code> row is a bank account. Set <code>n</code> only for a client where it is not</td></tr>
+          <tr><td><code>PARALLEL_DEGREE</code></td><td><code>4</code></td><td>Parallelism for the large history tables; <code>1</code> disables it</td></tr>
+          <tr><td><code>BATCH_SIZE</code></td><td><code>auto</code></td><td>A big table is changed in batches, each committed (section 6). <code>auto</code>: each batch sized as the run goes. A number: about that many rows a batch, still within the undo</td></tr>
+          <tr><td><code>BATCH_MIN_ROWS</code></td><td><code>100000</code></td><td>Tables with fewer rows are changed in one statement each</td></tr>
+          <tr><td><code>CUSTOM_INVENTORY</code></td><td><code>inventory_op_custom.csv</code></td><td>The site inventory file, in <code>config\</code></td></tr>
+          <tr><td><code>FAIL_ON_MISSING_OBJECT</code></td><td><code>n</code></td><td><code>y</code> refuses to run while an inventory table or column is missing</td></tr>
+    </tbody>
+  </table>
+</div>
+<p>Leave every switch at <code>y</code> for a full anonymization. A switch at <code>n</code> leaves that client data in place, and the verification can then be no better than INCOMPLETE.</p>
+<p><strong>The two bank-detail choices</strong> are asked at every run started without <code>/auto</code>, whatever the file says: the original bank details may be needed to troubleshoot bank statements, so each run decides again (Enter answers <code>y</code>). <code>/bank y</code> or <code>/bank n</code> on the command line gives both at once, and neither is then asked. An <code>n</code> keeps that group as it is, and the verification then ends INCOMPLETE (exit code 4). The synthetic master details are derived from the account's CB_ replacement: with <code>MASK_BANK_ACCOUNT_DETAILS=y</code> every account of <code>compte_banque</code> gets a CB_ translation, even with the three <code>BANK_ACCOUNT</code> switches off. Its code is renamed only if <code>ANONYMIZE_BANK_ACCOUNT=y</code>.</p>
+<p><strong>Without questions.</strong> <code>/auto</code> asks nothing. The values come from the file and the command line, and the SYS password from the environment. Both bank-detail choices must be given, <code>y</code> or <code>n</code>: in the file, or both at once with <code>/bank y|n</code>. Without them the run stops before it starts. <code>/sid &lt;database&gt;</code> gives the database and wins over <code>ORACLE_SID</code>. With <code>/sid</code> and <code>/bank</code>, <code>/auto</code> needs no file at all:</p>
+<div class="code">
+  <div class="code-head"><span>Batch</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>set ANON_SYS_PASSWORD=...
+op\run_op_anonymization.bat /auto /dryrun
+op\run_op_anonymization.bat /auto /force /sid OPDB /bank y</code></pre>
+</div>
+<p>On Linux:</p>
+<div class="code">
+  <div class="code-head"><span>Bash</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>export ANON_SYS_PASSWORD=...
+op/run_op_anonymization.sh --auto --dryrun
+op/run_op_anonymization.sh --auto --force --sid OPDB --bank y</code></pre>
+</div>
+
+    <h2 id="5-step-2---the-dry-run">5. Step 2 - The dry run<a class="anchor" href="#5-step-2---the-dry-run" aria-label="Link to this section">#</a></h2>
+
+<p><strong>Always do this first.</strong> A dry run makes every check a run makes, plans every translation, and counts what a run would change - table by table, column by column - on the same code path. It changes nothing.</p>
+<div class="code">
+  <div class="code-head"><span>Batch</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>op\run_op_anonymization.bat /dryrun</code></pre>
+</div>
+<div class="code">
+  <div class="code-head"><span>Bash</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>op/run_op_anonymization.sh --dryrun          # on Linux</code></pre>
+</div>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="getting-ready">Getting ready</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<p>The run finds SQL*Plus, reads the configuration, asks what it leaves blank, connects as SYS, creates or updates <code>ANON_META</code>, installs the engine and loads the inventory. Each is one line:</p>
+<div class="code">
+  <div class="code-head"><span>Command / Output</span><button class="copy" type="button">Copy</button></div>
+  <pre><code> OP Anonymization 0.5.4                                                  dry run
+ -------------------------------------------------------------------------------
+
+ Getting ready
+   sqlplus            C:\oracle\product\19.0.0\client_1\bin\sqlplus.exe
+   Configuration      config\anonymization.ini
+
+ -- Password -------------------------------------------------------------------
+   Sent to sqlplus on its input: never on a command line, never written down.
+ &gt; SYS password: ********
+
+ -- Bank statement identifiers -------------------------------------------------
+   WARNING: Original BBAN, RIB, IBAN and SWIFT tag 25 values may be needed to troubleshoot bank statements.
+   N keeps sensitive originals for that group. Y anonymizes them in this copy. Press Enter for Y.
+   Account master: BBAN, RIB and IBAN check digits of the accounts, and SWIFT tag 25.
+   Transactions: counterparty IBAN/RIB of payments and imports, and the account numbers of bank statements and payment files.
+ &gt; Replace account-master BBAN/RIB and check digits and clear SWIFT tag 25? [Y/n]:
+ &gt; Clear counterparty IBAN/RIB in transactions, and account numbers in bank statements and payment files? [Y/n]:
+   Database           OPDB: connected as SYS (Oracle 19.21)
+   Metadata           ANON_META on tablespace DATA, like OP: up to date (0:01)
+   Engine             version 0.5.4 (installed, 0:03)
+   Inventory          576 items (560 shipped, 16 of this site): 429 in this database,
+                      147 not here (they are skipped)
+
+   What is anonymized (config\anonymization.ini)
+   Category                  Rename codes   Labels   Attributes
+   Entity (E_)               yes            yes      yes
+   Portfolio (P_)            yes            yes      yes
+   Counterparty (T_)         yes            yes      yes
+   Unclassified party (X_)   yes            yes      yes
+   Bank account (CB_)        yes            yes      yes
+   Other free text           always emptied
+   Master bank details       anonymize
+   Transaction IBAN/RIB      anonymize
+   Every switch is on: a full anonymization.</code></pre>
+</div>
+<p>A missing SQL*Plus, a wrong alias or a wrong password is a line here, before anything else happens. On Linux the screen is the same, with <code>/</code> in the paths; a password is not shown at all while it is typed. Items "not here" are normal: the inventory covers several KTP/CTI versions, and no database has every table.</p>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="the-checks">The checks</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<p>The first step plans the run and makes its checks, then shows them as a table:</p>
+<div class="code">
+  <div class="code-head"><span>Command / Output</span><button class="copy" type="button">Copy</button></div>
+  <pre><code> 1 of 2  Checking and planning (read-only)                         done    0:41
+         2,941 identities: 920 parties, 2,021 bank accounts
+
+   Check                                 Needed     Now
+   Identity tables                       required   ok
+       tiers 1,094 rows, structure 4,230 rows, compte_banque 2,007 rows
+   Data not anonymized before            required   ok
+       no code in tiers, compte_banque or structure has the form of a replacement
+   Earlier translations                  required   ok
+       none on this database: every translation is new
+   Replacements unique                   required   ok
+       2,941 replacements, each used once, none equal to an original code
+   Replacements fit their columns        required   ok
+       429 columns checked; the widest replacement has 10 characters
+   Bank accounts only on the structure   info       14 nodes
+   Free text that cannot be emptied      info       1 column
+   Inventory objects in this database   optional   147 not here
+
+   Every required check is met: a run can go ahead as things are.</code></pre>
+</div>
+<p>A <strong>required</strong> check that is not met stops the run there, with what happens and what to do. An <strong>info</strong> check says what the run will do with what it found.</p>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="counting-what-a-run-would-change">Counting what a run would change</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<p>One line for each kind of work, rewritten in place while it counts:</p>
+<div class="code">
+  <div class="code-head"><span>Command / Output</span><button class="copy" type="button">Copy</button></div>
+  <pre><code> 2 of 2  Counting what a run would change
+         Free text              [####################] 100%   39 tables       31,204,331 rows   2:58
+         Identifiers            [###########.........]  58%   148 of 252 columns . histo_operation.entite 45% . 4,120,388 rows . 2:41 left</code></pre>
+</div>
+<p><code>Ctrl+C</code> stops it after the table or column it works on.</p>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="the-end-of-a-dry-run">The end of a dry run</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<div class="code">
+  <div class="code-head"><span>Command / Output</span><button class="copy" type="button">Copy</button></div>
+  <pre><code> ===============================================================================
+  A run would change 41,862,770 rows in 158 tables.
+  It would end REVIEW REQUIRED: 1,204 values in 3 columns would be left for review.
+  About 31 minutes, a rough estimate. Nothing was changed.
+ ===============================================================================
+   What                          Columns   Rows to change   Of them X_
+   Free text emptied                  61       31,204,331            -
+   Identifiers renamed               252        9,412,118       41,203
+   Labels anonymized                   3            5,077            -
+   Attributes anonymized              21           18,940            -
+   Left as they are, for review        3            1,204            -</code></pre>
+</div>
+<p>Then the identities by category, the <strong>unclassified parties (X_)</strong> by reason, what would be <strong>left for review</strong>, and <strong>Good to know</strong>. The run folder and its <code>report.html</code> follow (section 7).</p>
+<p><strong>What to act on before the real run:</strong></p>
+<ul>
+  <li><strong>Left for review</strong> - values whose role the data does not settle (a value that is a party AND a bank account in a column that can hold both). A run leaves them as they are, and its verification says REVIEW REQUIRED while they remain. Such a value in a breakdown whose other values are no client code, but two different codes or more, is a code of another kind: it is kept as it is, and only noted ("Good to know") - check that note if the breakdown could list clients.</li>
+  <li><strong>Unclassified parties (X_)</strong> - section 9.</li>
+  <li>A required check not met - the dry run says what to do.</li>
+</ul>
+<p>Run a dry run again after any change to an inventory CSV: it is the cheap way to find a typo in a column name.</p>
+      </div>
+    </details>
+
+    <h2 id="6-step-3---the-run">6. Step 3 - The run<a class="anchor" href="#6-step-3---the-run" aria-label="Link to this section">#</a></h2>
+
+<div class="code">
+  <div class="code-head"><span>Batch</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>op\run_op_anonymization.bat</code></pre>
+</div>
+<div class="code">
+  <div class="code-head"><span>Bash</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>op/run_op_anonymization.sh                   # on Linux</code></pre>
+</div>
+<p>The same getting ready and the same checks, on the database as it is now. If they pass, the run says what it will change and asks:</p>
+<div class="code">
+  <div class="code-head"><span>Command / Output</span><button class="copy" type="button">Copy</button></div>
+  <pre><code> ===============================================================================
+  Ready. This replaces the client data of OP on OPDB:
+  - 2,941 identities get their E_, P_, T_, X_ or CB_ value, in 252 identifier columns; their labels
+    and attributes are anonymized with it
+  - 61 free-text columns emptied, 24 label and attribute columns anonymized
+  About 31 minutes, from the dry run R-000001. It cannot be undone: run it on a restored copy
+  only.
+ ===============================================================================
+ &gt; Type YES to start: YES</code></pre>
+</div>
+<p>Anything but <code>YES</code> ends the run with nothing changed. A run its checks refuse never asks.</p>
+<p>Then:</p>
+<div class="code">
+  <div class="code-head"><span>Command / Output</span><button class="copy" type="button">Copy</button></div>
+  <pre><code> 2 of 4  Recording the translations                                done    0:03
+         2,941 new translations recorded
+
+ 3 of 4  Anonymizing
+         triggers of OP: 45 disabled until the end of the run
+         Free text              [####################] 100%   39 tables       31,204,331 rows   9:48
+         Identifiers            [####################] 100%   252 columns      9,412,118 rows  16:31
+         Labels and attributes  [####################] 100%   24 columns          24,017 rows   0:52
+         triggers of OP: 45 enabled again
+ 4 of 4  Verifying (read-only)                                     done    1:54
+
+ ===============================================================================
+  DONE   41,861,566 rows changed in 29:47. Verification: PASS.
+         Every protection was on, no original value was found where the inventory covers, and
+         nothing was left for review.
+ ===============================================================================</code></pre>
+</div>
+<p>The translations are recorded <strong>before</strong> anything in OP changes. Each table or column is then changed in its own transaction - a big table in batches, each committed (below) - and the triggers of OP are disabled for the work and enabled again at its end - also when it fails or is stopped.</p>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="big-tables-batches">Big tables: batches</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<p>One statement over a big table holds all its undo until it ends. On a large history table that can be more than the undo tablespace holds (<code>ORA-30036</code>), and a failure then takes as long to roll back as the work took. So a table of <code>BATCH_MIN_ROWS</code> rows or more (default 100,000) is changed in batches of its blocks, each committed. With <code>BATCH_SIZE=auto</code> the run sizes them as it goes: the first at most 1,024 blocks, each next one up to four times the one before, and none above a quarter of the undo tablespace, half the smallest online redo log, or about a minute of work. The live line shows the batch:</p>
+<div class="code">
+  <div class="code-head"><span>Command / Output</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>         Identifiers            [###########.........]  58%   148 of 252 columns . histo_reglement.compte 45%, batch 12 of ~40 . 4,120,388 rows . 2:41 left</code></pre>
+</div>
+<p>While the run works, the undo of the database keeps 60 seconds of history (<code>undo_retention</code>), so that each batch can reuse the undo of the batches before it. The run puts it back at its end, however it ends:</p>
+<div class="code">
+  <div class="code-head"><span>Command / Output</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>         undo: retention 60 s while the run works (it was 900 s; put back at the end)
+         ...
+         undo: retention back to 900 s</code></pre>
+</div>
+<p>A batch the undo tablespace cannot hold after all is undone by Oracle and done again in batches a quarter as big. A smaller table is changed in one statement, as before.</p>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="the-verdict">The verdict</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr><th>Verdict</th><th>Exit code</th><th>Means</th></tr>
+    </thead>
+    <tbody>
+          <tr><td><strong>PASS</strong></td><td>0</td><td>Every protection on, no original value found, nothing left for review</td></tr>
+          <tr><td><strong>FAIL</strong></td><td>2</td><td>An original value is still where it should have been replaced. Do not hand over the copy</td></tr>
+          <tr><td><strong>REVIEW REQUIRED</strong></td><td>3</td><td>Values were left as they are on purpose, because their role is not settled. Decide on them (<code>report.html</code>, "Left for review"; <code>tests/manual/left_for_review.sql</code> shows what the data around each one says)</td></tr>
+          <tr><td><strong>INCOMPLETE</strong></td><td>4</td><td>Nothing exposed where protection was on, but a switch was off, or a bank-detail choice was <code>n</code></td></tr>
+    </tbody>
+  </table>
+</div>
+<p>Every run ends with its exit code in words, for example <code>Exit code 0: done, verified: PASS.</code></p>
+      </div>
+    </details>
+
+    <h2 id="7-the-run-folder-and-reporthtml">7. The run folder and report.html<a class="anchor" href="#7-the-run-folder-and-reporthtml" aria-label="Link to this section">#</a></h2>
+
+<p>Every run - dry runs, refused and failed runs included - leaves a folder <code>op\logs\&lt;date&gt;_&lt;time&gt;_R-&lt;run&gt;\</code> (<code>op/logs/...</code> on Linux):</p>
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr><th>File</th><th></th></tr>
+    </thead>
+    <tbody>
+          <tr><td><code>report.html</code></td><td>The result: opened in your browser at the end (<code>/no-open</code> leaves it closed). On a Linux server, which has no browser, its path is shown: copy it to a PC to read it</td></tr>
+          <tr><td><code>report.txt</code></td><td>What the engine printed, line by line</td></tr>
+          <tr><td><code>verify.txt</code></td><td>What the verification printed (a run)</td></tr>
+          <tr><td><code>console.log</code></td><td>Every line of the screen, and the engine's</td></tr>
+          <tr><td><code>results.txt</code></td><td>The figures <code>report.html</code> is built from - counts only</td></tr>
+          <tr><td><code>manifest.txt</code></td><td>The run in <code>key=value</code> lines: settings, steps and their times, checks, verdict, exit code</td></tr>
+          <tr><td><code>inventory.sql</code></td><td>The inventory as it was loaded</td></tr>
+    </tbody>
+  </table>
+</div>
+<p><code>report.html</code> is one self-contained file: it can be printed, attached to a ticket or sent as it is. It holds <strong>counts and names of tables and columns only - never a client identifier</strong>. It shows:</p>
+<ul>
+  <li>the verdict in a word and the result in one sentence, with the main figures;</li>
+  <li>what was done (or, for a dry run, what a run would change), by kind of work;</li>
+  <li>the verification, part by part (a run);</li>
+  <li>what was left for review, column by column;</li>
+  <li>the unclassified parties (X_) by reason - for a dry run with what to do about each reason and one query per reason that lists them, with a Copy button;</li>
+  <li>the identities by category, the checks, the switches used, the duration of each step;</li>
+  <li>Good to know, and Next;</li>
+  <li>folded: every column of the inventory with its figures and a filter, what is not in this database, and the full text output.</li>
+</ul>
+<p>It reads what the run and the verification recorded; it re-checks nothing.</p>
+
+    <h2 id="8-stopping-a-run-and-when-something-goes-wrong">8. Stopping a run, and when something goes wrong<a class="anchor" href="#8-stopping-a-run-and-when-something-goes-wrong" aria-label="Link to this section">#</a></h2>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="ctrlc">Ctrl+C</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<p><code>Ctrl+C</code> asks the run to stop <strong>after the table or column it is working on</strong> - in a big table, <strong>after the batch it is working on</strong>. The run completes that one, enables the triggers of OP again, and ends <strong>STOPPED</strong> (exit code 5). Every table or column done is complete; one stopped between two batches keeps what its batches changed, and the next run finishes it.</p>
+<p>On Linux, <code>kill -INT &lt;pid&gt;</code> - or <code>kill &lt;pid&gt;</code> - from another terminal does the same as Ctrl+C: for a run started in the background, for example (section 12).</p>
+<p><strong>Closing the window during a run is not safe on Windows:</strong> the triggers of OP could stay disabled. If it happens, run this from SQL*Plus as SYS (it asks for the password):</p>
+<div class="code">
+  <div class="code-head"><span>Batch</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>sqlplus sys@&lt;database&gt; as sysdba @op\sql\run\recover.sql &lt;run id&gt;</code></pre>
+</div>
+<p>While the run is still working in the database it changes nothing - the run then ends by itself and enables the triggers again. Otherwise it records the run as failed and enables the triggers of OP again. Then a new run resumes.</p>
+<p>On Linux, a closed terminal or a dropped SSH connection does not stop the run: it goes on to its end without its screen, verifies, and leaves its folder as usual - <code>console.log</code> there says how far it has got. A run that must not depend on the connection at all is better started in <code>tmux</code> or <code>screen</code>, or in the background (section 12).</p>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="a-new-run-resumes">A new run resumes</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<p><strong>It is safe to run again.</strong> Fix the cause and run the same command: no restore, no flag. The translations recorded so far are kept, so every identity gets the same replacement as before, and what is already done is found done - the batches of a big table too. A run after a stop or a failure therefore converges on the same result as one that never stopped. It takes about as long as the first, because every table is read again.</p>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="when-you-must-not-simply-run-again">When you must NOT simply run again</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<p><strong>After restoring the database again.</strong> <code>ANON_META</code> then holds translations of values the restore has put back. A run uses them - the same originals get the same replacements - which is what you want on a new import of the same client. To start from nothing instead:</p>
+<div class="code">
+  <div class="code-head"><span>SQL</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>DROP USER anon_meta CASCADE;
+DROP USER atrace CASCADE;</code></pre>
+</div>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="how-a-run-ends-when-it-does-not-complete">How a run ends when it does not complete</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr><th>Screen</th><th>Exit</th><th>Means</th><th>What to do</th></tr>
+    </thead>
+    <tbody>
+          <tr><td><code>NOT STARTED   ...: not met.</code></td><td>1</td><td>A required check refused the run. Nothing was changed</td><td>What the check says - for example, import the raw data again when the copy was anonymized before. Then a dry run</td></tr>
+          <tr><td><code>NOT STARTED   You did not type YES.</code></td><td>1</td><td>Not confirmed. Nothing was changed</td><td>Run again when ready</td></tr>
+          <tr><td><code>FAILED   ...</code></td><td>1</td><td>An error, named on the screen and in <code>report.txt</code></td><td>Remove the cause and run again: it resumes</td></tr>
+          <tr><td><code>STOPPED   On request ...</code></td><td>5</td><td>Ctrl+C</td><td>Run again: it resumes</td></tr>
+    </tbody>
+  </table>
+</div>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="common-problems">Common problems</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr><th>What you see</th><th>What it means</th><th>What to do</th></tr>
+    </thead>
+    <tbody>
+          <tr><td><code>sqlplus not found</code></td><td>No Oracle client in <code>PATH</code> or <code>ORACLE_HOME\bin</code></td><td>Install the client, or add its <code>bin</code> folder to <code>PATH</code></td></tr>
+          <tr><td><code>sqlplus does not start (...)</code> (Linux)</td><td>sqlplus is there but cannot load its libraries</td><td>Set <code>ORACLE_HOME</code> - and, for an Instant Client unpacked from a zip, <code>LD_LIBRARY_PATH</code> - as the client's installation says</td></tr>
+          <tr><td><code>Permission denied</code> starting <code>run_op_anonymization.sh</code></td><td>The file lost its execute permission on the way: a tool that unpacks without permissions</td><td><code>chmod +x op/run_op_anonymization.sh</code>, or start it as <code>sh op/run_op_anonymization.sh</code></td></tr>
+          <tr><td><code>bad interpreter</code>, or <code>$'\r': command not found</code></td><td>A <code>.sh</code> or <code>.awk</code> file was saved with Windows line endings</td><td><code>sed -i 's/\r$//' op/run_op_anonymization.sh op/lib/*.sh op/lib/*.awk</code></td></tr>
+          <tr><td><code>needs bash 4.2 or later</code></td><td>The host's bash is older</td><td>Run from a host with bash 4.2 or later: Red Hat and Oracle Linux 7 and later have it</td></tr>
+          <tr><td><code>the connection as SYS ... failed: ORA-12154</code></td><td>The database alias is unknown</td><td>Check <code>ORACLE_SID</code> and <code>tnsnames.ora</code>, or use <code>host:port/service</code></td></tr>
+          <tr><td><code>... failed: ORA-01017</code></td><td>Wrong password</td><td>It is asked again, three times at most</td></tr>
+          <tr><td><code>Inventory  it cannot be used as written</code></td><td>A CSV row pairs a rule with a category that cannot apply, or a column option is misspelt</td><td>The lines are named; correct them (in <code>inventory_op_custom.csv</code> for a site row)</td></tr>
+          <tr><td><code>Data not anonymized before - NOT MET</code></td><td>This copy was anonymized before</td><td>Import the raw data again</td></tr>
+          <tr><td><code>Replacements fit their columns - NOT MET</code></td><td>A column cannot hold a generated value: too narrow, or not text</td><td>Correct the rule of the column named, or leave it out of the inventory</td></tr>
+          <tr><td><code>ORA-20023 anon_inventory is held by another session</code></td><td>A previous session still holds it</td><td><code>tests\manual\check_locks.sql</code> as SYS names the holder</td></tr>
+          <tr><td><code>ORA-30036: unable to extend segment ... in undo tablespace</code></td><td>Even a batch of 8 blocks found no room in the undo: other sessions hold most of it, or a big <code>BATCH_SIZE</code> was set</td><td>Let the other work end, or set <code>BATCH_SIZE=auto</code>; run again: it resumes</td></tr>
+          <tr><td><code>undo: not put back (...)</code></td><td>The undo retention could not be put back at the end</td><td>Run <code>op\sql\run\tune.sql OFF &lt;run id&gt;</code> (<code>op/sql/run/tune.sql</code> on Linux) as SYS once no run works, as the screen says</td></tr>
+          <tr><td>Much slower than expected</td><td>Usually stale statistics on a <code>histo_*</code> table, or <code>PARALLEL_DEGREE=1</code></td><td>The duration of each step is in <code>report.html</code></td></tr>
+    </tbody>
+  </table>
+</div>
+      </div>
+    </details>
+
+    <h2 id="9-unclassified-parties-x_">9. Unclassified parties (X_)<a class="anchor" href="#9-unclassified-parties-x_" aria-label="Link to this section">#</a></h2>
+
+<p>A party is unclassified when the data does not say which kind of party it is. It still gets its own replacement, <code>X_0000001</code>, written everywhere its code is used - nothing is left in clear - but the reason is worth knowing before the real run:</p>
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr><th>Reason</th><th>Means</th><th>What would classify it</th></tr>
+    </thead>
+    <tbody>
+          <tr><td>missing master</td><td>The code is a party - a <code>w_tiers</code> node, or a value in a party column - but <code>tiers</code> has no row for it</td><td>Add the <code>tiers</code> row; a code left over from a deleted party can stay X_</td></tr>
+          <tr><td>no structure</td><td>The <code>tiers</code> row has no structure node, and its flag is not N</td><td>Add its <code>w_tiers</code> node, or set the flag to N for an archived counterparty</td></tr>
+          <tr><td>no party screen</td><td>Its nodes are on other screens only</td><td>Add a <code>w_tiers</code> node if it belongs in the party tree</td></tr>
+          <tr><td>unknown flag</td><td><code>flag_portefeuille</code> is neither O nor N</td><td>Set it to O or N</td></tr>
+          <tr><td>unknown classification</td><td>Flag N, but its <code>w_tiers</code> nodes have no classification</td><td>Set the classification on its node</td></tr>
+    </tbody>
+  </table>
+</div>
+<p>The dry run's <code>report.html</code> lists, for each reason, a query that lists those parties, ready to copy. The queries read that dry run's plan: run them before the next run starts. <strong>What they return is client codes: keep it on the database's machine.</strong></p>
+
+    <h2 id="10-adding-a-column-of-your-own">10. Adding a column of your own<a class="anchor" href="#10-adding-a-column-of-your-own" aria-label="Link to this section">#</a></h2>
+
+<p>You do not edit any SQL. Add a line to <code>config\inventory_op_custom.csv</code>:</p>
+<div class="code">
+  <div class="code-head"><span>CSV</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>my_new_table,entity_code,CODE,PARTY,CUSTOM,entity of the new module
+my_new_table,account_code,CODE,BANK_ACCOUNT,CUSTOM,
+my_new_table,contact_email,NULL_OUT,NONE,CUSTOM,</code></pre>
+</div>
+<p>The fields are <code>table_name,column_name,rule,category,source,notes</code>. No commas in the notes.</p>
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr><th>Rule</th><th>Category</th><th>What happens</th></tr>
+    </thead>
+    <tbody>
+          <tr><td><code>CODE</code></td><td><code>PARTY</code></td><td>Party codes are replaced with their party's translation</td></tr>
+          <tr><td><code>CODE</code></td><td><code>BANK_ACCOUNT</code></td><td>Bank-account codes are replaced with their account's translation</td></tr>
+          <tr><td><code>CODE</code></td><td><code>MIXED</code></td><td>Both, once reviewed; a value that is a party AND an account is left for review</td></tr>
+          <tr><td><code>NULL_OUT</code></td><td><code>NONE</code></td><td>Emptied - the marker <code>ANONYMIZED</code> where the column cannot be empty</td></tr>
+          <tr><td><code>SELF_CODE</code></td><td><code>PARTY</code>, <code>BANK_ACCOUNT</code> or one party category</td><td>Overwritten with the owner's replacement; an empty field stays empty</td></tr>
+    </tbody>
+  </table>
+</div>
+<p>A row here also <strong>replaces</strong> the shipped row for the same table and column. Then a dry run: it checks the line and counts what it would change. The engine, the verification and the report all pick it up - there is no second list to keep in step.</p>
+
+    <h2 id="11-after-the-copy-is-handed-over">11. After the copy is handed over<a class="anchor" href="#11-after-the-copy-is-handed-over" aria-label="Link to this section">#</a></h2>
+
+<p><code>anon_meta.code_map</code> maps every replacement back to the real code. It is kept so that a run can resume and the verification can be repeated - <strong>not</strong> as a key to hold on to. Once the copy is verified and handed over - and the EPF anonymization, which reads it, has run - remove it:</p>
+<div class="code">
+  <div class="code-head"><span>SQL</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>DROP USER anon_meta CASCADE;
+DROP USER atrace CASCADE;</code></pre>
+</div>
+<p>Keep the run folders: they hold counts only, and say what was done to the copy.</p>
+
+    <h2 id="12-running-on-linux">12. Running on Linux<a class="anchor" href="#12-running-on-linux" aria-label="Link to this section">#</a></h2>
+
+<p><code>op/run_op_anonymization.sh</code> is the same run as <code>op\run_op_anonymization.bat</code>: the same engine, SQL, checks, screens, run folder and <code>report.html</code>, from the same <code>config/anonymization.ini</code>. It needs bash 4.2 or later, awk and the usual system commands: nothing to install beyond the Oracle client.</p>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="unpacking">Unpacking</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<div class="code">
+  <div class="code-head"><span>Bash</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>unzip Anonymization_0.5.4.zip
+cd Anonymization
+op/run_op_anonymization.sh --help</code></pre>
+</div>
+<p><code>unzip</code> keeps the launchers executable (<code>op/run_op_anonymization.sh</code>, and EPF's <code>epf/run_epf_anonymization.sh</code>). After a tool that does not: <code>chmod +x op/run_op_anonymization.sh epf/run_epf_anonymization.sh</code>, or start them as <code>sh op/run_op_anonymization.sh</code>.</p>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="the-oracle-client">The Oracle client</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<p>The run uses the <code>sqlplus</code> it finds in <code>PATH</code>, or else in <code>$ORACLE_HOME/bin</code>, and checks that it starts before anything else. A full client or a database home needs <code>ORACLE_HOME</code>; an Instant Client unpacked from a zip needs <code>LD_LIBRARY_PATH</code> as well - an RPM installation sets it up by itself. <code>TNS_ADMIN</code> says where <code>tnsnames.ora</code> is when it is not in the client's own folder; with <code>ORACLE_SID=host:port/service</code> no <code>tnsnames.ora</code> is needed. The run reads Oracle error codes, never their texts, so an <code>NLS_LANG</code> in another language does not matter to it.</p>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="long-runs">Long runs</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<p>A run keeps its sessions open for its whole length. Start it where nothing can cut it short: in <code>tmux</code> or <code>screen</code>, then detach; or in the background, asking nothing:</p>
+<div class="code">
+  <div class="code-head"><span>Bash</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>export ANON_SYS_PASSWORD=...
+nohup op/run_op_anonymization.sh --auto --force &gt; run.out 2&gt;&amp;1 &amp;
+tail -f run.out</code></pre>
+</div>
+<p>Without a terminal the live lines are written once a minute instead of rewritten in place. To stop such a run as Ctrl+C would, <code>kill -INT &lt;pid&gt;</code>. If the terminal of a run started by hand closes, the run goes on to its end (section 8).</p>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="reporthtml">report.html</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<p>A server has no browser: the end of the run gives the path of <code>report.html</code>. Copy it to a PC - for example <code>scp server:&lt;folder&gt;/op/logs/&lt;run&gt;/report.html .</code> - and open it there. It holds counts and names of tables and columns only.</p>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>
+        <span class="sum-left"><span class="sum-tag">SECTION</span> <span id="what-differs-from-windows">What differs from Windows</span></span>
+        <span class="sum-arrow">&#9654;</span>
+      </summary>
+      <div class="card-body">
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr><th></th><th>Windows</th><th>Linux</th></tr>
+    </thead>
+    <tbody>
+          <tr><td>Command</td><td><code>op\run_op_anonymization.bat</code></td><td><code>op/run_op_anonymization.sh</code></td></tr>
+          <tr><td>Options</td><td><code>/dryrun</code>, <code>/auto</code>, <code>/force</code>, <code>/sid</code>, <code>/bank</code>, <code>/verbose</code>, <code>/no-open</code>, <code>/no-color</code>, <code>/inventory</code>, <code>/help</code></td><td>the same with <code>--</code>: <code>--dryrun</code>... (<code>-dryrun</code> and <code>/dryrun</code> are accepted too)</td></tr>
+          <tr><td>A password while it is typed</td><td>shown as <code>*</code></td><td>not shown</td></tr>
+          <tr><td>The terminal closed during a run</td><td>not safe: <code>recover.sql</code> (section 8)</td><td>the run goes on to its end</td></tr>
+          <tr><td>Stopping from another terminal</td><td><code>op\sql\run\stop.sql &lt;run id&gt;</code> as SYS</td><td>the same, or <code>kill -INT &lt;pid&gt;</code></td></tr>
+          <tr><td><code>report.html</code> at the end</td><td>opened in the browser</td><td>its path; opened only on a desktop</td></tr>
+          <tr><td>The wrapper</td><td>PowerShell, <code>op\lib\*.ps1</code></td><td>bash and awk, <code>op/lib/*.sh</code> and <code>*.awk</code></td></tr>
+    </tbody>
+  </table>
+</div>
+      </div>
+    </details>
+
+    <h2 id="13-quick-reference">13. Quick reference<a class="anchor" href="#13-quick-reference" aria-label="Link to this section">#</a></h2>
+
+<div class="code">
+  <div class="code-head"><span>Batch</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>op\run_op_anonymization.bat /dryrun           what a run would change; changes nothing
+op\run_op_anonymization.bat                   the run: checks, then asks for YES
+op\run_op_anonymization.bat /auto             asks nothing (still asks for YES)
+op\run_op_anonymization.bat /auto /force      asks nothing at all
+op\run_op_anonymization.bat /sid OPDB         the database, instead of ORACLE_SID
+op\run_op_anonymization.bat /bank y           both bank-detail choices, not asked
+op\run_op_anonymization.bat /verbose          every line of the engine on the screen
+op\run_op_anonymization.bat /no-open          report.html not opened at the end
+op\run_op_anonymization.bat /help             every option</code></pre>
+</div>
+<p>On Linux:</p>
+<div class="code">
+  <div class="code-head"><span>Bash</span><button class="copy" type="button">Copy</button></div>
+  <pre><code>op/run_op_anonymization.sh --dryrun           what a run would change; changes nothing
+op/run_op_anonymization.sh                    the run: checks, then asks for YES
+op/run_op_anonymization.sh --auto             asks nothing (still asks for YES)
+op/run_op_anonymization.sh --auto --force     asks nothing at all
+op/run_op_anonymization.sh --sid OPDB         the database, instead of ORACLE_SID
+op/run_op_anonymization.sh --bank y           both bank-detail choices, not asked
+op/run_op_anonymization.sh --verbose          every line of the engine on the screen
+op/run_op_anonymization.sh --no-open          report.html not opened at the end
+op/run_op_anonymization.sh --help             every option</code></pre>
+</div>
+<div class="table-wrap">
+  <table>
+    <tbody>
+          <tr><td>Run folder</td><td><code>op\logs\&lt;date&gt;_&lt;time&gt;_R-&lt;run&gt;\</code> (<code>op/logs/...</code> on Linux)</td></tr>
+          <tr><td>The password without questions</td><td><code>ANON_SYS_PASSWORD</code> (SYS is the only login)</td></tr>
+          <tr><td>Without questions, without the file</td><td><code>/auto /force /sid &lt;database&gt; /bank y</code></td></tr>
+          <tr><td>Verify again</td><td><code>sqlplus sys@&lt;database&gt; as sysdba @op\verify\verify_op_coverage.sql</code></td></tr>
+          <tr><td>Stop a run from another session</td><td><code>sqlplus sys@&lt;database&gt; as sysdba @op\sql\run\stop.sql &lt;run id&gt;</code></td></tr>
+          <tr><td>After a closed window</td><td><code>sqlplus sys@&lt;database&gt; as sysdba @op\sql\run\recover.sql &lt;run id&gt;</code></td></tr>
+          <tr><td>Exit codes</td><td><code>0</code> PASS (a dry run: completed) - <code>1</code> failed or not started - <code>2</code> FAIL - <code>3</code> REVIEW REQUIRED - <code>4</code> INCOMPLETE - <code>5</code> stopped</td></tr>
+    </tbody>
+  </table>
+</div>
+<p>On Linux the same commands, with <code>/</code> in the paths; a run is also stopped by <code>kill -INT &lt;pid&gt;</code>.</p>
+  </main>
+</div>
+
+<footer class="pagefoot">
+  <div class="pagefoot-in">
+    <img class="wordmark" src="data:image/png;base64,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" alt="FINASTRA">
+    <span>OP Anonymization - User Guide &middot; HTML companion to <code>OP_Anonymization_User_Guide.md</code>.</span>
+  </div>
+</footer>
+
+<script>
+document.querySelectorAll('.copy').forEach(function (button) {
+  button.addEventListener('click', function () {
+    var block = button.parentNode.parentNode.querySelector('code');
+    var text = block.textContent;
+    function done() {
+      button.textContent = 'Copied';
+      button.classList.add('done');
+      setTimeout(function () { button.textContent = 'Copy'; button.classList.remove('done'); }, 1500);
+    }
+    function fallback() {
+      var range = document.createRange();
+      range.selectNodeContents(block);
+      var selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      try { document.execCommand('copy'); done(); } catch (e) { button.textContent = 'Press Ctrl+C'; }
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
+  });
+});
+
+document.getElementById('btn-expand-all').addEventListener('click', function () {
+  document.querySelectorAll('details.card').forEach(function (d) { d.open = true; });
+});
+document.getElementById('btn-collapse-all').addEventListener('click', function () {
+  document.querySelectorAll('details.card').forEach(function (d) { d.open = false; });
+});
+
+function openParentDetailsForHash(hash) {
+  var id = (hash || location.hash).replace(/^#/, '');
+  if (!id) return;
+  var el = document.getElementById(id);
+  if (el) {
+    var parentDetails = el.closest('details.card');
+    if (parentDetails) parentDetails.open = true;
+  }
+}
+
+window.addEventListener('hashchange', function () {
+  openParentDetailsForHash(location.hash);
+});
+
+document.querySelectorAll('.toc a').forEach(function (a) {
+  a.addEventListener('click', function () {
+    openParentDetailsForHash(a.getAttribute('href'));
+  });
+});
+
+(function () {
+  var links = {};
+  document.querySelectorAll('.toc a').forEach(function (a) { links[a.getAttribute('href').slice(1)] = a; });
+  var heads = document.querySelectorAll('main h2[id], main h3[id], main h4[id], main span[id]');
+  if (!('IntersectionObserver' in window) || !heads.length) { return; }
+  var current = null;
+  var toc = document.querySelector('.toc');
+  function reveal(a) {
+    if (!toc || toc.scrollHeight <= toc.clientHeight) { return; }
+    var top = a.offsetTop;
+    var bottom = top + a.offsetHeight;
+    if (top < toc.scrollTop + 8) { toc.scrollTop = Math.max(0, top - 8); }
+    else if (bottom > toc.scrollTop + toc.clientHeight - 8) { toc.scrollTop = bottom - toc.clientHeight + 8; }
+  }
+  var observer = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (entry.isIntersecting && links[entry.target.id]) {
+        if (current) { current.classList.remove('active'); }
+        current = links[entry.target.id];
+        current.classList.add('active');
+        reveal(current);
+      }
+    });
+  }, { rootMargin: '0px 0px -70% 0px' });
+  heads.forEach(function (h) { observer.observe(h); });
+})();
+</script>
+</body>
+</html>

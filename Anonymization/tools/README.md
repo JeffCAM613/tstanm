@@ -37,7 +37,8 @@ is a data-classification question for whoever owns the schema.
 
 | Script | Purpose |
 |---|---|
-| `build_docs.js` | Renders `docs/*.md` to `.html` and `.docx`. Needs Node.js. Those copies are no longer kept up to date and are not in a release: the `.md` guides are the guides. |
-| `make_release.ps1` | Builds the release zip of OP and EPF from an explicit include list: one zip for Windows and Linux, in which `unzip` keeps the shell launchers executable. |
+| `build_docs.ps1` | Writes `docs/<guide>.html` from each `docs/<guide>.md`, in the page of `doc_template/` (the Finastra brand bar, the contents on the left, a card that folds for each `###` heading). Edit the `.md`, then run it: `powershell -ExecutionPolicy Bypass -File tools\build_docs.ps1`. `-Check` writes nothing and says which page is behind its `.md`. |
+| `doc_template/` | The page the guides are written into (`page.html`) and its wordmark (`wordmark.png`). |
+| `make_release.ps1` | Builds the release zip of OP and EPF from an explicit include list: one zip for Windows and Linux, in which `unzip` keeps the shell launchers executable. Each guide goes in as `.md` and `.html`, and as `.docx` when `docs/` has one; it refuses to build while a page is behind its `.md`. |
 
-Both are excluded from a release by `make_release.ps1` itself.
+All three are excluded from a release by `make_release.ps1` itself.

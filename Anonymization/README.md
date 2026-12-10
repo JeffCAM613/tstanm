@@ -96,9 +96,14 @@ with its own settings file, `config/anonymization_epf.ini`: see [epf/README.md](
 
 | Read this | For |
 |---|---|
-| **[docs/OP_User_Guide.md](docs/OP_User_Guide.md)** | **Start here if you are running it.** Prerequisites, configuration, dry run, execution, reading the report, troubleshooting. |
-| **[docs/OP_Technical_Guide.md](docs/OP_Technical_Guide.md)** | **Start here if you are maintaining it.** Architecture, the inventory model, switches, identifier generation, run lifecycle, verification design, metadata schema, error codes. |
+| **[docs/OP_Anonymization_User_Guide.md](docs/OP_Anonymization_User_Guide.md)** | **Start here if you are running it.** Prerequisites, configuration, dry run, execution, reading the report, troubleshooting. |
+| **[docs/OP_Anonymization_Technical_Guide.md](docs/OP_Anonymization_Technical_Guide.md)** | **Start here if you are maintaining it.** Architecture, the inventory model, switches, identifier generation, run lifecycle, verification design, metadata schema, error codes. |
+| **[docs/EPF_Anonymization_User_Guide.md](docs/EPF_Anonymization_User_Guide.md)** | **EPF (OPPAYMENTS), run after OP on the same copy.** Prerequisites, configuration, dry run, the run, its report, settling what a run left for review, Linux. |
+| **[docs/EPF_Anonymization_Technical_Guide.md](docs/EPF_Anonymization_Technical_Guide.md)** | How EPF works: its inventory, its nine parts, the run, verification and review, metadata schema, error codes. |
 | **[epf/README.md](epf/README.md)** | The EPF (OPPAYMENTS) anonymization, run after OP on the same copy: its files, settings, use, how a run works, exit codes. |
+
+Each guide is also a page to open in a browser: the `.html` beside its `.md` (and a `.docx` where
+there is one).
 
 ---
 

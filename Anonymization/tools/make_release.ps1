@@ -22,6 +22,11 @@
  from the zip until someone adds it here, which is a visible mistake. An
  exclude-list fails open, which is a silent one.
 
+ Each guide in docs/ ships as .md and as .html, and as .docx when docs/
+ has one: the .docx copies are made outside this repository, so a guide
+ without one ships without it. The .html must be what tools\build_docs.ps1
+ writes from the .md today; the build stops while one is behind.
+
  Deliberately absent, and why:
 
    config/anonymization.ini       the filled-in files - real database name,
@@ -34,14 +39,12 @@
    10 to 66; epf/reference op     are done: a run installs 10 to 66 and
    wrapper script/                sends sql/run/, nothing else
    epf/*.md other than README.md  maintainers' notes
-   docs/*.html, docs/*.docx       no longer kept up to date: the .md guides
-                                  are the guides
    unofficial docs/               maintainers' working notes
-   tests/manual/*.txt             terminal transcripts from a real database
    tests/manual/epf_diagnostics.sql  a one-off investigation of EPF
    tests/regression/              the regression suite: it needs a
                                   disposable database container
-   tools/build_docs.js            maintainer tool (the .html/.docx guides)
+   tools/build_docs.ps1 and       maintainer tool: writes the .html guides
+   tools/doc_template/            from the .md
    tools/make_release.ps1         this file
 ============================================================================
 #>
@@ -76,11 +79,16 @@ if (-not $Version) { $Version = $opVersion }
 $include = @(
    'README.md',
 
-   # the guides of OP and of EPF (epf/README.md is EPF's short reference)
-   'docs/OP_User_Guide.md',
-   'docs/OP_Technical_Guide.md',
-   'docs/EPF_User_Guide.md',
-   'docs/EPF_Technical_Guide.md',
+   # the guides of OP and of EPF, each as .md and as .html (epf/README.md is
+   # EPF's short reference); their .docx are in $optional below
+   'docs/OP_Anonymization_User_Guide.md',
+   'docs/OP_Anonymization_User_Guide.html',
+   'docs/OP_Anonymization_Technical_Guide.md',
+   'docs/OP_Anonymization_Technical_Guide.html',
+   'docs/EPF_Anonymization_User_Guide.md',
+   'docs/EPF_Anonymization_User_Guide.html',
+   'docs/EPF_Anonymization_Technical_Guide.md',
+   'docs/EPF_Anonymization_Technical_Guide.html',
 
    # settings and coverage - the templates, never the filled-in files
    'config/anonymization.template.ini',
@@ -186,15 +194,38 @@ $include = @(
    'tests/manual/epf_left_for_review.sql'
 )
 
+# Shipped when docs\ has them, and left out without an error when it has
+# not: the .docx copies of the guides are made outside this repository.
+$optional = @(
+   'docs/OP_Anonymization_User_Guide.docx',
+   'docs/OP_Anonymization_Technical_Guide.docx',
+   'docs/EPF_Anonymization_User_Guide.docx',
+   'docs/EPF_Anonymization_Technical_Guide.docx'
+)
+
+# ------------------------------------------------------------------- guides --
+# A page behind its .md would ship the last version's text.
+$global:LASTEXITCODE = 0
+$pages = & (Join-Path $here 'build_docs.ps1') -Check
+if ($LASTEXITCODE -ne 0) {
+   throw ("A guide's .html is behind its .md. Run tools\build_docs.ps1, then this again:`n" +
+          ($pages -join "`n"))
+}
+
 # ------------------------------------------------------------------ staging --
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("anonrel_" + [guid]::NewGuid().ToString('N'))
 $top   = Join-Path $stage 'Anonymization'
 New-Item -ItemType Directory -Path $top -Force | Out-Null
 
 $missing = @()
-foreach ($rel in $include) {
+$docx    = 0
+foreach ($rel in ($include + $optional)) {
    $src = Join-Path $root ($rel -replace '/', '\')
-   if (-not (Test-Path -LiteralPath $src)) { $missing += $rel; continue }
+   if (-not (Test-Path -LiteralPath $src)) {
+      if ($optional -notcontains $rel) { $missing += $rel }
+      continue
+   }
+   if ($optional -contains $rel) { $docx++ }
    $dst = Join-Path $top ($rel -replace '/', '\')
    New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
    Copy-Item -LiteralPath $src -Destination $dst -Force
@@ -280,4 +311,5 @@ $size = [math]::Round((Get-Item -LiteralPath $zip).Length / 1KB)
 Write-Output ""
 Write-Output ("  {0}" -f $zip)
 Write-Output ("  OP {0}, EPF {1}: {2} files, {3} KB" -f $opVersion, $epfVersion, $entries, $size)
+Write-Output ("  Guides as .md and .html; as .docx: {0} of {1}" -f $docx, $optional.Count)
 Write-Output ""

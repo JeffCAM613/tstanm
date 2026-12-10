@@ -16,7 +16,7 @@
 # translate, stops the run before anything changes.
 #
 # THIS SITE'S ROWS go in config/inventory_epf_custom.csv (not shipped; same format): a row
-# there replaces every row of its table and column here. docs/EPF_User_Guide.md, section 8.
+# there replaces every row of its table and column here. docs/EPF_Anonymization_User_Guide.md, section 8.
 #
 # RULE (OP rules, same meaning):
 #   CODE          Replace the identifier with the translation OP applied (anon_meta.code_map).

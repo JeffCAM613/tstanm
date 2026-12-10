@@ -333,6 +333,43 @@ Tests (container, EPF fixture):
 - Not run: `epf_windows.sh`. The Windows wrapper changed in its texts and in how it reads the
   fixes, which the parity test covers.
 
+## The guides as pages
+
+The user gave a page they had made of the OP technical guide, and asked for every guide as such a
+page, "Anonymization" in the guides' names, and each guide in the zip as .md, .html and .docx: the
+.docx deleted here, added by the release when `docs\` has one.
+
+- **Names.** `docs/OP_Anonymization_User_Guide`, `OP_Anonymization_Technical_Guide`,
+  `EPF_Anonymization_User_Guide` and `EPF_Anonymization_Technical_Guide`, each `.md` and `.html`.
+  The READMEs and `config/inventory_epf.csv` name them; the READMEs now list the EPF guides too.
+- **The pages.** `tools/build_docs.ps1` writes each `docs/<guide>.html` from its `.md`, into
+  `tools/doc_template/page.html` (the user's page) with `wordmark.png`. It replaces
+  `tools/build_docs.js`, whose pages in the old look would have overwritten the new ones.
+  - Each `##` is a section, each `###` a card that folds; a block quote is a callout, with its
+    heading as its title; a checklist item shows a box.
+  - Made from the OP technical guide, the page is the user's page, but for six things:
+    - anchors are made as GitHub makes them, so the links of the `.md` work (two in its
+      Contents did not: `report.html`, `Ctrl+C`);
+    - the lines of a list item are joined, where the user's page put `<br>`;
+    - bold across a line break is rendered;
+    - `\*` is rendered as `*`;
+    - a table whose head is empty has no head row;
+    - the footer names the real `.md`.
+  - Checked in the browser:
+    - the cards fold, and Expand All and Collapse All work;
+    - a link of the contents opens its card;
+    - no link is broken, and nothing passes the page's edge.
+- **The zip.** Each guide goes in as `.md` and `.html`, and as `.docx` when `docs\` has one. The
+  last line says how many ("as .docx: 0 of 4"); none is not an error.
+  - `build_docs.ps1 -Check` runs first: the build stops while a page is behind its `.md`, or is
+    missing.
+  - Without a `.docx`, 101 files. Tested with one `.docx` (102) and with a page behind (stops,
+    no zip).
+- **Deleted:**
+  - the old `OP_*_Guide.html` and `.docx`;
+  - the three terminal transcripts of a client run in `tests/manual/`. They stay in the git
+    history.
+
 ## Left before the release
 
 - On that copy: EPF 0.9.4. Its first run does the codes, the free text and the settings again

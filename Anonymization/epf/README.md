@@ -7,8 +7,8 @@ PowerShell 5.1, which Windows has. Either way it needs sqlplus, on the database 
 another one that reaches the database. Both launchers do the same run with the same screen, and
 leave the same files. What it covers is listed in `config/inventory_epf.csv`.
 
-The guides say more: `docs/EPF_User_Guide.md` for the person who runs it, including how to
-settle what a run left for review, and `docs/EPF_Technical_Guide.md` for how it works.
+The guides say more: `docs/EPF_Anonymization_User_Guide.md` for the person who runs it, including how to
+settle what a run left for review, and `docs/EPF_Anonymization_Technical_Guide.md` for how it works.
 
 ## Files
 
