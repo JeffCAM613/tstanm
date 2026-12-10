@@ -306,6 +306,17 @@ what the values were, nor how to settle them. EPF 0.9.4:
   the values of each check are: a code OP replaced, a replacement of OP or of EPF, or their shape.
 - **The guides.** `docs/EPF_User_Guide.md` (section 8: settling what was left for review, with
   examples) and `docs/EPF_Technical_Guide.md`, both in the release zip.
+- **The report's layout** (found by the user on the first 0.9.4 report). A long line of a query
+  or of the site-inventory lines widened the grid column of its card. The card's text and boxes
+  then ran past the right edge of the page, and so did verify.txt and report.txt once opened (in
+  Chrome a `details` holds its content in `::details-content`, which a `>*` rule cannot reach).
+  - A card and a folded section now have one column that cannot grow:
+    `grid-template-columns:minmax(0,1fr)`. A long line of verify.txt or report.txt scrolls
+    inside its box.
+  - In the card, the queries and lines wrap, with the wrapped part indented
+    (`text-indent:4ch each-line hanging`). The Copy button sits above the text.
+  - Checked at 1024, 700 and 375 pixels: nothing passes a card's edge, except the old 8-pixel
+    overflow of the checks list at 375. The two writers give the same page.
 
 Tests (container, EPF fixture):
 - A value under a key no row names: REVIEW REQUIRED, exit 3. The fix is in `verify.txt`,

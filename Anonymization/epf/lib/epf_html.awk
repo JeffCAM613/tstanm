@@ -564,7 +564,7 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
           ".tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}\n" \
           ".tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}\n" \
           ".num{font-size:1.3rem;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}.cap{color:var(--muted);font-size:.88rem}\n" \
-          ".card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;display:grid;gap:10px;min-width:0}\n" \
+          ".card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;display:grid;gap:10px;min-width:0;grid-template-columns:minmax(0,1fr)}\n" \
           "h2{margin:0;font-size:1.05rem}h3{margin:6px 0 0;font-size:.95rem}\n" \
           ".bar{display:grid;grid-template-columns:minmax(120px,18rem) 1fr 7rem;gap:10px;align-items:center;font-size:.93rem}\n" \
           ".track{background:var(--track);border-radius:4px;height:14px;overflow:hidden;display:block}.fill{display:block;height:100%;border-radius:4px;background:var(--accent)}\n" \
@@ -579,13 +579,13 @@ function write_html_report(folder,   path, line, eq, key, m, nsteps, skey, sstat
           "pre{margin:0;overflow-x:auto;font:12.5px/1.4 Consolas,\"Cascadia Mono\",monospace;background:var(--code);border-radius:8px;padding:12px}\n" \
           "summary{cursor:pointer;font-weight:600}summary:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}\n" \
           ".foot{color:var(--muted);font-size:.88rem}\n" \
-          ".q{position:relative}.q button{position:absolute;top:8px;right:8px;font:600 .78rem \"Segoe UI\",system-ui,sans-serif;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:6px;padding:3px 10px;cursor:pointer}\n" \
+          ".q{position:relative}.q pre{white-space:pre-wrap;overflow-wrap:anywhere;text-indent:4ch each-line hanging;padding-top:40px}.q button{position:absolute;top:8px;right:8px;font:600 .78rem \"Segoe UI\",system-ui,sans-serif;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:6px;padding:3px 10px;cursor:pointer}\n" \
           ".reason{display:grid;gap:6px;padding-top:10px;border-top:1px solid var(--line)}\n" \
           ".stop{background:var(--bads);border-radius:10px;padding:12px 14px;display:grid;gap:6px}\n" \
           ".filter{width:100%;max-width:360px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font:inherit}\n" \
           ".st{font-size:.78rem;font-weight:700;border-radius:999px;padding:0 8px;white-space:nowrap}\n" \
           ".st.ok{background:var(--oks);color:var(--ok)}.st.warn{background:var(--warns);color:var(--warn)}.st.bad{background:var(--bads);color:var(--bad)}.st.skip{background:var(--track);color:var(--muted)}\n" \
-          "details.more{display:grid;gap:10px}details.more[open]>summary{margin-bottom:10px}\n" \
+          "details.more{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}details.more[open]>summary{margin-bottom:10px}\n" \
           "@media (max-width:560px){.bar{grid-template-columns:1fr 5.5rem}.bar .bl{grid-column:1/-1}.when{text-align:left}}\n" \
           "@media print{body{background:#fff}.card,.tile{break-inside:avoid}details{display:none}}"
     js = "document.querySelectorAll('.q button').forEach(function (b) {\n" \
